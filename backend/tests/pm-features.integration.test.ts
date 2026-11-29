@@ -48,6 +48,10 @@ test('PM features: migrations, owner isolation, retries, quotas, provider errors
   const foreign=randomUUID();await q("INSERT INTO sessions(id,track_type,account_id) VALUES($1,'explore',$2)",[foreign,other]);await q('INSERT INTO profiles(session_id,school_grade) VALUES($1,9)',[foreign]);
   assert.equal((await assistantPost(req({...body,session_id:foreign}))).status,404);
   assert.equal((await assistantPost(req({...body,profession_id:'prof_9999'}))).status,404);
+  await q('UPDATE profiles SET school_grade=5 WHERE session_id=$1',[session]);
+  assert.equal((await assistantPost(req(body))).status,403);
+  assert.equal(calls,0,'grade restriction must run before provider');
+  await q('UPDATE profiles SET school_grade=9 WHERE session_id=$1',[session]);
   const response=await assistantPost(req(body));assert.equal(response.status,200);const answer=await response.json();assert.equal(answer.conversation_id,requestId);assert.equal(answer.sources[0].id,profession);
   assert.equal((await assistantPost(req(body))).status,200);assert.equal(calls,1,'retry must not call provider');
   assert.equal((await assistantPost(req({...body,question:'Другая работа?'}))).status,409);

@@ -80,7 +80,15 @@ jobs:
           exit $STATUS
 
       - name: Run Playwright
-        run: npm run test:e2e
+        run: |
+          set +e
+          npm run test:e2e 2>&1 | tee /tmp/playwright.log
+          STATUS=${PIPESTATUS[0]}
+          if [ $STATUS -ne 0 ]; then
+            FAILED=$(grep -E "^\s+[0-9]+\) |Error:|expect\(|Timed out|> [0-9]+ \|" /tmp/playwright.log | head -20 | tr '\n' ' ' | tail -c 900)
+            echo "::error title=E2E failed::${FAILED}"
+          fi
+          exit $STATUS
 
       - uses: actions/upload-artifact@v6
         if: always()

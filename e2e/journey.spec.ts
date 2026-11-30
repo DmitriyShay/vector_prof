@@ -15,10 +15,11 @@ function guardLocal(page: Page) {
 async function answerOwnJourney(page: Page, grade: number) {
   guardLocal(page);
   await page.goto("/");
-  const card = grade <= 4 ? /1–4 классы/ : grade <= 8 ? /5–8 классы/ : /9–11 классы/;
+  const card = grade <= 5 ? /1–5 классы/ : grade <= 8 ? /6–8 классы/ : /9–11 классы/;
   await page.getByRole("button", { name: card }).click();
   await page.locator("#grade").selectOption(String(grade));
-  if (grade > 4) await page.getByRole("button", { name: "Не знаю, с чего начать" }).click();
+  // Тиры SA-01 v1.1: выбор трека появляется с 6 класса (5 класс без профгипотез).
+  if (grade > 5) await page.getByRole("button", { name: "Не знаю, с чего начать" }).click();
   await page.getByRole("button", { name: "Продолжить" }).click();
   for (let step = 0; step < 40; step += 1) {
     const panel = page.locator(".diagnostic-panel");
@@ -45,7 +46,7 @@ async function answerOwnJourney(page: Page, grade: number) {
 }
 
 async function expectResult(page: Page, grade: number) {
-  if (grade <= 4) await expect(page.getByRole("heading", { name: "Тебе интересно многое!" })).toBeVisible({ timeout: 90_000 });
+  if (grade <= 5) await expect(page.getByRole("heading", { name: "Тебе интересно многое!" })).toBeVisible({ timeout: 90_000 });
   else await expect(page.getByRole("heading", { name: "Мой профиль интересов" })).toBeVisible({ timeout: 90_000 });
 }
 

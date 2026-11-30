@@ -9,16 +9,18 @@ on:
       - '.github/workflows/responsive-smoke.yml'
 jobs:
   responsive:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
       - run: npm ci
       - run: npm install --no-save playwright
-      - run: npx playwright install --with-deps chromium
+      # --with-deps требует sudo/apt; на образе ubuntu-latest библиотеки уже есть.
+      - name: Install Chromium
+        run: npx playwright install chromium --no-shell
       - name: Build and start frontend
         run: |
           npm run build
@@ -27,7 +29,7 @@ jobs:
           cat /tmp/vector-next.log
           exit 1
       - run: node tests/responsive-smoke.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: responsive-screenshots

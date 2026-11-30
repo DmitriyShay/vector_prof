@@ -365,3 +365,37 @@ test("FE-10: форма отзыва совпадает с BE-14 и не соз�
   assert.match(actions, /status !== 'saved'/);
   assert.match(actions, /Спасибо! Твой отзыв сохранён/);
 });
+
+// ---- FE-08 / FE-09 -------------------------------------------------------
+
+test("FE-08: хлебные крошки размечены как навигация с текущим шагом", () => {
+  const crumbs = readFileSync(new URL("../app/FlowCrumbs.tsx", import.meta.url), "utf8");
+  assert.match(crumbs, /aria-label="Хлебные крошки"/);
+  assert.match(crumbs, /aria-current=\{last \? "step" : undefined\}/);
+  // На всех внутренних экранах крошки выводятся из общего маппинга.
+  assert.match(page, /<FlowCrumbs items=/);
+  assert.match(page, /const VIEW_CRUMBS: Record<View, string>/);
+  for (const view of ["results", "nextSteps", "opportunities", "route"]) {
+    assert.ok(page.includes(`${view}:`), `нет подписи крошек для ${view}`);
+  }
+});
+
+test("FE-09: картинки идут через next/image, оптимизатор настроен", () => {
+  const config = readFileSync(new URL("../next.config.ts", import.meta.url), "utf8");
+  assert.match(config, /formats: \["image\/avif", "image\/webp"\]/);
+  assert.match(config, /deviceSizes: \[320,/);
+  assert.match(config, /minimumCacheTTL/);
+
+  // Ни одного «сырого» <img>: без srcset и WebP/AVIF они отдают полные PNG.
+  for (const file of ["../app/page.tsx", "../app/PrimaryExperience.tsx", "../app/StartChoices.tsx", "../app/WorkshopChat.tsx", "../app/DiagnosticsImport.tsx"]) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.equal(/<img\s/.test(source), false, `остался <img> в ${file}`);
+  }
+
+  // Динамические ассеты получают натуральные размеры, иначе нет srcset и есть CLS.
+  assert.match(page, /import \{imageSize\} from "@\/lib\/image-sizes"/);
+  const sizes = readFileSync(new URL("../lib/image-sizes.ts", import.meta.url), "utf8");
+  assert.match(sizes, /"\/assets\/professions\//);
+  // Hero грузится первым: priority + fill.
+  assert.match(page, /<Image src="\/assets\/hero-approved-characters\.png" alt="Школьники на фоне города" fill priority/);
+});

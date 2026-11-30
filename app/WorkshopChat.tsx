@@ -1,4 +1,5 @@
 "use client";
+import Image from "next/image";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -343,7 +344,7 @@ export default function WorkshopChat({
           <div className="workshop-dialog" aria-live="polite">
             {messages.length === 0 && !busy && (
               <div className="workshop-empty">
-                <img src="/assets/mascots/snegurochka/snegurochka_thinking.png" alt="" />
+                <Image src="/assets/mascots/snegurochka/snegurochka_thinking.png" alt="" width={1199} height={1312} sizes="(max-width: 700px) 40vw, 260px" />
                 <div>
                   <b>Диалог пока пуст</b>
                   <p>

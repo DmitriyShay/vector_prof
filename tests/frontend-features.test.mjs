@@ -156,9 +156,11 @@ test("FE-06: контракт мастерской — валидация воп
   assert.equal(workshopError(401).needsAccount, false);
   assert.match(workshopError(401, undefined, { authenticated: true }).message, /истекла/);
   assert.equal(workshopError(403, "assistant_age_restricted").message.includes("с 6 класса"), true);
-  assert.match(workshopError(429, undefined, { authenticated: false }).message, /Войди в аккаунт/);
-  assert.equal(workshopError(429, undefined, { authenticated: false }).needsAccount, true);
-  assert.match(workshopError(429, undefined, { authenticated: true }).message, /Дневной лимит/);
+  assert.equal(workshopError(429, undefined, { retryAfterMs: 10_000 }).retry, true);
+  const anonymous = workshopError(429, undefined, { authenticated: false, retryAfterMs: 86_400_000 });
+  assert.match(anonymous.message, /Войди в аккаунт/);
+  assert.equal(anonymous.needsAccount, true);
+  assert.match(workshopError(429, undefined, { authenticated: true, retryAfterMs: 86_400_000 }).message, /или за сутки/);
   assert.equal(workshopError(502).retry, true);
   assert.match(workshopError(503).message, /прототип/);
   assert.match(workshopError(409, "request_id_conflict").message, /Повторить/);
@@ -221,7 +223,7 @@ test("FE-04: кабинет хранит историю диагностик, м
 // ---- FE-01 (v1.1): тиры 1–5 / 6–8 / 9–11 ---------------------------------
 
 test("FE-01: возрастные тиры 1–5 / 6–8 / 9–11 согласованы между интерфейсом и age-view", async () => {
-  const { gradeBand, gradeBandLabel, showsProfessions, showsEducationPrograms, backendTier, bandExplanation, GRADE_BANDS } = await import("../lib/age-view.ts");
+  const { gradeBand, gradeBandLabel, showsProfessions, showsEducationPrograms, bandExplanation, GRADE_BANDS } = await import("../lib/age-view.ts");
   assert.equal(gradeBand(1), "1-5");
   assert.equal(gradeBand(5), "1-5");
   assert.equal(gradeBand(6), "6-8");
@@ -236,10 +238,6 @@ test("FE-01: возрастные тиры 1–5 / 6–8 / 9–11 согласо
   assert.equal(gradeBandLabel(7), "6–8 классы");
   assert.equal(GRADE_BANDS.length, 3);
   // Пока backend живёт на старых тирах — шлём согласованные значения.
-  assert.equal(backendTier(3), "1-4");
-  assert.equal(backendTier(5), "1-5");
-  assert.equal(backendTier(7), "6-8");
-  assert.equal(backendTier(10), "9-11");
   assert.match(bandExplanation(4), /1–5 классов/);
   assert.match(bandExplanation(7), /6–8 классов/);
   assert.match(bandExplanation(10), /9–11/);
@@ -260,7 +258,7 @@ test("FE-05/06: анонимный доступ и лимиты примероч
   assert.equal(ACCOUNT_PER_PROFESSION, 15);
   assert.equal(ACCOUNT_DAILY, 60);
   assert.match(questionAllowance(false).label, /3 вопроса по профессии без входа/);
-  assert.match(questionAllowance(true).label, /15 вопросов по профессии и 60 в сутки/);
+  assert.match(questionAllowance(true).label, /15 вопросов по профессии и до 60 в сутки/);
   assert.equal(questionAllowance(false).daily, null);
 
   // В клиенте нет сообщения «только для авторизованных».
@@ -295,7 +293,7 @@ test("FE-06: внешние источники помечаются как не�
 // ---- FE-12: самостоятельные пробы ---------------------------------------
 
 test("FE-12: самостоятельные пробы нормализуются и показываются без блокеров", async () => {
-  const { normalizeSelfGuidedStep, normalizeSelfGuidedList, selfGuidedSupported, selfGuidedGradeParam, selfGuidedErrorText, selfGuidedEmptyReason } = await import("../lib/self-guided-view.ts");
+  const { normalizeSelfGuidedStep, normalizeSelfGuidedList, selfGuidedSupported, selfGuidedErrorText, selfGuidedEmptyReason } = await import("../lib/self-guided-view.ts");
   const raw = {
     step_id: "step_001",
     title: "Мини-исследование профессии",
@@ -327,10 +325,8 @@ test("FE-12: самостоятельные пробы нормализуютс�
   assert.equal(normalizeSelfGuidedList(null).length, 0);
 
   assert.equal(selfGuidedSupported(4), false);
-  assert.equal(selfGuidedSupported(5), true);
+  assert.equal(selfGuidedSupported(5), false);
   assert.equal(selfGuidedSupported(11), true);
-  assert.equal(selfGuidedGradeParam(6), "5-8");
-  assert.equal(selfGuidedGradeParam(10), "9-11");
 
   assert.match(selfGuidedErrorText(400, "grade_not_supported"), /класса/);
   assert.match(selfGuidedErrorText(404, "step_not_found"), /не опубликовано/);

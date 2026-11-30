@@ -72,7 +72,7 @@ export function questionAllowance(authenticated: boolean) {
     perProfession: authenticated ? ACCOUNT_PER_PROFESSION : ANONYMOUS_PER_PROFESSION,
     daily: authenticated ? ACCOUNT_DAILY : null,
     label: authenticated
-      ? `до ${ACCOUNT_PER_PROFESSION} вопросов по профессии и ${ACCOUNT_DAILY} в сутки`
+      ? `до ${ACCOUNT_PER_PROFESSION} вопросов по профессии и до ${ACCOUNT_DAILY} в сутки`
       : `${ANONYMOUS_PER_PROFESSION} вопроса по профессии без входа`,
   };
 }
@@ -119,10 +119,13 @@ export function workshopError(
   }
   if (status === 422) return { message: "Сервер не принял вопрос. Проверь текст и длину (до 500 символов).", retry: false, needsAccount: false };
   if (status === 429) {
+    if (!options.retryAfterMs || options.retryAfterMs <= 60_000) {
+      return { message: "Слишком много запросов подряд. Подожди немного и попробуй ещё раз.", retry: true, needsAccount: false };
+    }
     const message = authenticated
-      ? "Дневной лимит вопросов закончился. Ответы сохранятся — вернись завтра или продолжи с карточкой профессии."
-      : `Вопросы по этой профессии на сегодня закончились (${ANONYMOUS_PER_PROFESSION} без входа). Войди в аккаунт, чтобы продолжить.`;
-    return { message, retry: false, needsAccount: !authenticated, ...(options.retryAfterMs ? { retryAfterMs: options.retryAfterMs } : {}) };
+      ? "Лимит вопросов по профессии или за сутки исчерпан. Можно продолжить изучение в карточке профессии."
+      : `Лимит вопросов по этой профессии исчерпан (${ANONYMOUS_PER_PROFESSION} без входа). Войди в аккаунт, чтобы продолжить.`;
+    return { message, retry: false, needsAccount: !authenticated, retryAfterMs: options.retryAfterMs };
   }
   if (status === 502 || text === "assistant_provider_unavailable") {
     return { message: "Не успел ответить — попробуй ещё раз. Лимит за этот вопрос не списан.", retry: true, needsAccount: false };
@@ -186,7 +189,7 @@ function csrfToken(): string {
 
 export type QuestionOutcome =
   | { ok: true; response: MessageResponse }
-  | { ok: false; status: number; code?: string };
+  | { ok: false; status: number; code?: string; retryAfterMs?: number };
 
 /**
  * Один запрос к мастерской. request_id создаётся вызывающей стороной и
@@ -216,7 +219,14 @@ export async function postQuestion(
     const body = await response.json().catch(() => null);
     if (!response.ok) {
       const code = record(body)?.error;
-      return { ok: false, status: response.status, ...(typeof code === "string" ? { code } : {}) };
+      const retryAfterSeconds = Number(response.headers.get("retry-after"));
+      return {
+        ok: false,
+        status: response.status,
+        ...(typeof code === "string" ? { code } : {}),
+        ...(Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+          ? { retryAfterMs: retryAfterSeconds * 1000 } : {}),
+      };
     }
     const parsed = parseMessageResponse(body);
     if (!parsed) return { ok: false, status: response.status };

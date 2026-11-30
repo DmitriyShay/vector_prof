@@ -200,7 +200,7 @@ export default function WorkshopChat({
         setBusy(false);
         return;
       }
-      const info = workshopError(outcome.status, outcome.code, { authenticated });
+      const info = workshopError(outcome.status, outcome.code, { authenticated, retryAfterMs: outcome.retryAfterMs });
       if (outcome.status === 503) {
         // Сервер явно сказал, что функция выключена — переходим в прототип.
         setMode("prototype");

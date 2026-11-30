@@ -93,7 +93,14 @@ test("grades 1–4 save a catalog result, reflection and cookie without a second
   expect(withCookie).toBe(200);
 });
 
-test("grades 5–8 recover a 202 result after reload without another generation", async ({ page }) => {
+test("grade 5 opens the younger result without profession hypotheses", async ({ page }) => {
+  await answerOwnJourney(page, 5);
+  await expectResult(page, 5);
+  await expect(page.locator(".primary-world")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Мои профессиональные гипотезы" })).toHaveCount(0);
+});
+
+test("grades 6–8 recover a 202 result after reload without another generation", async ({ page }) => {
   let generations = 0;
   const jobGate: { release: () => void } = { release() {} };
   const jobHeld = new Promise<void>((resolve) => {

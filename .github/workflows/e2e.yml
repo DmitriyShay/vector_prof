@@ -67,7 +67,16 @@ jobs:
       - name: Install Chromium for Playwright
         env:
           DEBUG: pw:install
-        run: ./node_modules/.bin/playwright install chromium
+        run: |
+          set +e
+          OUTPUT=$(./node_modules/.bin/playwright install chromium 2>&1)
+          STATUS=$?
+          echo "$OUTPUT" | tail -30
+          if [ $STATUS -ne 0 ]; then
+            # Логи джобы бывают недоступны: дублируем причину в аннотацию.
+            echo "::error title=playwright install failed::$(echo "$OUTPUT" | tr '\n' ' ' | tail -c 800)"
+          fi
+          exit $STATUS
 
       - name: Run Playwright
         run: npm run test:e2e

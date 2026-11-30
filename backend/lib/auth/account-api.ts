@@ -143,7 +143,10 @@ export function createMemoryAccountStore(): AccountStore & {
       if (Date.parse(challenge.expiresAt) <= Date.parse(input.now)) return { outcome: "expired" };
       if (challenge.attempts >= input.maxAttempts) return { outcome: "locked" };
       if (!sameSecret(challenge.codeHash, input.codeHash)) {
-        challenge.attempts += 1;
+        const previousCode = challenges.some((item) =>
+          item.email === input.email && item.purpose === input.purpose && item.consumedAt !== null &&
+          Date.parse(item.expiresAt) > Date.parse(input.now) && sameSecret(item.codeHash, input.codeHash));
+        if (!previousCode) challenge.attempts += 1;
         return { outcome: "mismatch" };
       }
       challenge.consumedAt = input.now;
@@ -191,12 +194,19 @@ export function createMemoryAccountStore(): AccountStore & {
       return [...navigator.values()].filter((session) => session.accountId === accountId).slice(0, 50);
     },
     async deleteAccount(id) {
+      const account = accounts.get(id);
       accounts.delete(id);
       for (let index = sessions.length - 1; index >= 0; index -= 1) {
         if (sessions[index].accountId === id) sessions.splice(index, 1);
       }
-      for (const session of navigator.values()) {
-        if (session.accountId === id) session.accountId = null;
+      for (let index = challenges.length - 1; index >= 0; index -= 1) {
+        const challenge = challenges[index];
+        if (challenge.accountId === id || (account && challenge.email === account.email)) {
+          challenges.splice(index, 1);
+        }
+      }
+      for (const [sessionId, session] of navigator) {
+        if (session.accountId === id) navigator.delete(sessionId);
       }
     },
     seedNavigatorSession(session) {

@@ -21,9 +21,11 @@
     "db:prepare": "npm run db:migrate && npm run db:seed && node scripts/probe-embedding-models.mjs",
     "db:sync": "npm run db:migrate && node scripts/sync-hybrid-catalog.mjs --apply",
     "e2e:live": "node scripts/e2e-storage.mjs",
-    "test:pm": "node --experimental-strip-types --import ./tests/register-app-alias.mjs --test tests/pm-features.integration.test.ts tests/runtime-catalog.test.ts tests/freeze-embedding.test.ts tests/freeze-semantic-coverage.test.ts tests/queue-capacity.integration.test.ts",
+    "test:pm": "node --experimental-strip-types --import ./tests/register-app-alias.mjs --test tests/pm-features.integration.test.ts tests/runtime-catalog.test.ts tests/freeze-embedding.test.ts tests/freeze-semantic-coverage.test.ts tests/queue-capacity.integration.test.ts tests/pm-account-delete.integration.test.ts",
     "feedback:export": "node scripts/export-feedback.mjs",
-    "assistant:cleanup": "node scripts/cleanup-assistant.mjs"
+    "assistant:cleanup": "node scripts/cleanup-assistant.mjs",
+    "test:account-delete:pg": "node --experimental-strip-types --import ./tests/register-app-alias.mjs --test tests/account-delete-catalog.integration.test.ts",
+    "db:audit:freeze": "node --experimental-strip-types scripts/audit-freeze-railway.mjs"
   },
   "dependencies": {
     "@orama/stemmers": "^3.1.18",

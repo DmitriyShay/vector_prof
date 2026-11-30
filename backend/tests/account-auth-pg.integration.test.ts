@@ -105,7 +105,7 @@ test("one auth code is claimed once on isolated PostgreSQL", { skip: listening ?
     priorPool.on("error", () => {});
     try {
       const priorApplied = await applyNamed(priorPool, priorFiles);
-      assert.equal(priorApplied.length, 14);
+      assert.deepEqual(priorApplied, priorFiles);
       assert.ok(priorApplied.includes("013_pm_features.sql"));
       assert.ok(priorApplied.includes("015_assistant_ownership_usage.sql"));
       assert.equal(priorApplied.includes("014_login_codes.sql"), false);
@@ -156,7 +156,7 @@ test("one auth code is claimed once on isolated PostgreSQL", { skip: listening ?
     assert.equal(created.rows[0].usr, STAND_USER);
     assert.notEqual(Number(created.rows[0].port), 5433);
     const applied = await applyStandMigrations(tempPool);
-    assert.equal(applied.length, 15);
+    assert.deepEqual(applied, allFiles);
     assert.ok(applied.includes("013_pm_features.sql"));
     assert.ok(applied.includes("014_login_codes.sql"));
     assert.ok(applied.includes("015_assistant_ownership_usage.sql"));

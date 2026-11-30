@@ -17,10 +17,10 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci
-      - run: npm install --no-save playwright
-      # --with-deps требует sudo/apt; на образе ubuntu-latest библиотеки уже есть.
+      # Ставим браузер той версией Playwright, что в package-lock (@playwright/test),
+      # и вместе с headless shell: chromium.launch({headless:true}) использует его.
       - name: Install Chromium
-        run: npx playwright install chromium --no-shell
+        run: ./node_modules/.bin/playwright install chromium
       - name: Build and start frontend
         run: |
           npm run build
@@ -28,7 +28,17 @@ jobs:
           for i in $(seq 1 40); do curl -fsS http://127.0.0.1:3001/ >/dev/null && exit 0; sleep 2; done
           cat /tmp/vector-next.log
           exit 1
-      - run: node tests/responsive-smoke.mjs
+      - name: Responsive smoke
+        run: |
+          set +e
+          node tests/responsive-smoke.mjs 2>&1 | tee /tmp/smoke.log
+          STATUS=${PIPESTATUS[0]}
+          if [ $STATUS -ne 0 ]; then
+            # Причина видна в первых строках отчёта, а логи джобы не всегда доступны.
+            REASON=$(sed -n '/ПРОВАЛЫ/,/^}/p' /tmp/smoke.log | grep '^  - ' | head -6 | cut -c1-160 | tr '\n' ' ')
+            echo "::error title=responsive smoke::${REASON:-см. report.json в артефакте}"
+          fi
+          exit $STATUS
       - uses: actions/upload-artifact@v6
         if: always()
         with:

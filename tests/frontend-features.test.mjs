@@ -139,8 +139,8 @@ test("FE-06: контракт мастерской — валидация воп
   assert.equal(checkQuestion("").ok, false);
   assert.equal(checkQuestion("   ").ok, false);
   assert.deepEqual(checkQuestion("  Что нужно?  "), { ok: true, value: "Что нужно?" });
-  assert.equal(checkQuestion("я".repeat(2001)).ok, false);
-  assert.equal(checkQuestion("я".repeat(2000)).ok, true);
+  assert.equal(checkQuestion("я".repeat(501)).ok, false);
+  assert.equal(checkQuestion("я".repeat(500)).ok, true);
 
   const body = messageBody({
     professionId: "prof_007",
@@ -152,8 +152,13 @@ test("FE-06: контракт мастерской — валидация воп
   assert.deepEqual(Object.keys(body).sort(), ["conversation_id", "profession_id", "question", "request_id", "session_id"]);
   assert.equal(body.conversation_id, null);
 
-  assert.equal(workshopError(401).needsAccount, true);
-  assert.match(workshopError(429).message, /много вопросов/);
+  // Анонимный доступ разрешён (SA-03): 401/403 не требуют аккаунта, лимит лишь предлагает войти.
+  assert.equal(workshopError(401).needsAccount, false);
+  assert.match(workshopError(401, undefined, { authenticated: true }).message, /истекла/);
+  assert.equal(workshopError(403, "assistant_age_restricted").message.includes("с 6 класса"), true);
+  assert.match(workshopError(429, undefined, { authenticated: false }).message, /Войди в аккаунт/);
+  assert.equal(workshopError(429, undefined, { authenticated: false }).needsAccount, true);
+  assert.match(workshopError(429, undefined, { authenticated: true }).message, /Дневной лимит/);
   assert.equal(workshopError(502).retry, true);
   assert.match(workshopError(503).message, /прототип/);
   assert.match(workshopError(409, "request_id_conflict").message, /Повторить/);
@@ -183,7 +188,7 @@ test("FE-05/FE-06: история не смешивается между про�
   assert.match(workshop, /message\.sources/);
   assert.match(workshop, /Прототип на mock-данных/);
   assert.match(page, /<WorkshopChat/);
-  assert.match(page, /allowLive=\{signedIn&&mode==="own"\}/);
+  assert.match(page, /allowLive=\{true\}/);
 });
 
 // ---- FE-03 / FE-04 ------------------------------------------------------
@@ -211,4 +216,124 @@ test("FE-04: кабинет хранит историю диагностик, м
   assert.match(cabinet, /Удалить аккаунт|удалени/i);
   // Приёмка «сохранение после повторного входа»: сессия остаётся после reload.
   assert.match(e2e, /await page\.reload\(\);/);
+});
+
+// ---- FE-01 (v1.1): тиры 1–5 / 6–8 / 9–11 ---------------------------------
+
+test("FE-01: возрастные тиры 1–5 / 6–8 / 9–11 согласованы между интерфейсом и age-view", async () => {
+  const { gradeBand, gradeBandLabel, showsProfessions, showsEducationPrograms, backendTier, bandExplanation, GRADE_BANDS } = await import("../lib/age-view.ts");
+  assert.equal(gradeBand(1), "1-5");
+  assert.equal(gradeBand(5), "1-5");
+  assert.equal(gradeBand(6), "6-8");
+  assert.equal(gradeBand(8), "6-8");
+  assert.equal(gradeBand(9), "9-11");
+  assert.equal(gradeBand(11), "9-11");
+  // 5 класс без профессиональных гипотез (SA-01 v1.1, решение №2).
+  assert.equal(showsProfessions(5), false);
+  assert.equal(showsProfessions(6), true);
+  assert.equal(showsEducationPrograms(8), false);
+  assert.equal(showsEducationPrograms(9), true);
+  assert.equal(gradeBandLabel(7), "6–8 классы");
+  assert.equal(GRADE_BANDS.length, 3);
+  // Пока backend живёт на старых тирах — шлём согласованные значения.
+  assert.equal(backendTier(3), "1-4");
+  assert.equal(backendTier(5), "1-5");
+  assert.equal(backendTier(7), "6-8");
+  assert.equal(backendTier(10), "9-11");
+  assert.match(bandExplanation(4), /1–5 классов/);
+  assert.match(bandExplanation(7), /6–8 классов/);
+  assert.match(bandExplanation(10), /9–11/);
+
+  // В интерфейсе новые группы и общее пояснение вместо литералов.
+  assert.match(start, /1–5 классы/);
+  assert.match(start, /6–8 классы/);
+  assert.match(page, /bandExplanation\(grade\)/);
+  assert.doesNotMatch(page, /Для 1–4 классов показываем/);
+  assert.match(page, /showsProfessions\(grade\) && <WorkshopChat/);
+});
+
+// ---- FE-05/06: анонимный доступ, лимиты, внешние источники ---------------
+
+test("FE-05/06: анонимный доступ и лимиты примерочной описаны по SA-03", async () => {
+  const { ANONYMOUS_PER_PROFESSION, ACCOUNT_PER_PROFESSION, ACCOUNT_DAILY, questionAllowance } = await import("../lib/workshop.ts");
+  assert.equal(ANONYMOUS_PER_PROFESSION, 3);
+  assert.equal(ACCOUNT_PER_PROFESSION, 15);
+  assert.equal(ACCOUNT_DAILY, 60);
+  assert.match(questionAllowance(false).label, /3 вопроса по профессии без входа/);
+  assert.match(questionAllowance(true).label, /15 вопросов по профессии и 60 в сутки/);
+  assert.equal(questionAllowance(false).daily, null);
+
+  // В клиенте нет сообщения «только для авторизованных».
+  assert.doesNotMatch(workshop, /только для авторизованн/i);
+  assert.doesNotMatch(workshop, /Мастерская работает для подтверждённого аккаунта/);
+  assert.match(workshop, /Вход не обязателен/);
+  assert.match(workshop, /Sofi — помощник/);
+  assert.match(page, /authenticated=\{signedIn\}/);
+});
+
+test("FE-06: внешние источники помечаются как непроверенные и с датой", async () => {
+  const { workshopSource } = await import("../lib/workshop.ts");
+  const external = workshopSource({
+    id: "ext-1",
+    title: "Сайт колледжа",
+    url: "https://example.edu/programs",
+    accessed_at: "2026-11-29T10:00:00.000Z",
+    verified: false,
+  });
+  assert.equal(external.url, "https://example.edu/programs");
+  // http, не https и ссылки с логином/паролем не принимаются.
+  assert.equal(workshopSource({ id: "x", title: "x", url: "http://example.edu", accessed_at: "2026-11-29", verified: false }).url, undefined);
+  assert.equal(workshopSource({ id: "x", title: "x", url: "https://user:pass@example.edu", accessed_at: "2026-11-29", verified: false }).url, undefined);
+  // Каталожный источник остаётся без ссылки и без пометки «не проверено».
+  assert.equal(workshopSource({ id: "prof_007", title: "Каталог Вектора: Инженер" }).url, undefined);
+  assert.match(workshop, /Внешний источник, не проверено/);
+});
+
+// ---- FE-12: самостоятельные пробы ---------------------------------------
+
+test("FE-12: самостоятельные пробы нормализуются и показываются без блокеров", async () => {
+  const { normalizeSelfGuidedStep, normalizeSelfGuidedList, selfGuidedSupported, selfGuidedGradeParam, selfGuidedErrorText, selfGuidedEmptyReason } = await import("../lib/self-guided-view.ts");
+  const raw = {
+    step_id: "step_001",
+    title: "Мини-исследование профессии",
+    profession_id: "prof_007",
+    profession_name: "Инженер",
+    result_artifact: "Заметка на 1 страницу",
+    materials: "Тетрадь",
+    safety_rule: "Не трогать электроприборы",
+    content_origin: "freeze",
+    verified_educational_resource_url: "https://example.edu/task",
+    related_existing_trial_id: "trial_011",
+    existing_trial_connection: "похожая практика",
+    grade_band: "9-11",
+    task: "Разбери устройство бытового прибора",
+  };
+  const step = normalizeSelfGuidedStep(raw);
+  assert.equal(step?.stepId, "step_001");
+  assert.equal(step?.task, "Разбери устройство бытового прибора");
+  assert.equal(step?.resourceUrl, "https://example.edu/task");
+  assert.equal(step?.relatedTrialId, "trial_011");
+  assert.equal(normalizeSelfGuidedStep({ title: "без id" }), null);
+
+  // Ответ без grade: берём обе редакции текста, фронт выбирает по классу.
+  const both = normalizeSelfGuidedStep({ step_id: "step_002", title: "Т", grade_5_8_task: "для 5-8", grade_9_11_task: "для 9-11" });
+  assert.deepEqual(both?.gradeTasks.map((item) => item.band), ["5-8", "9-11"]);
+  assert.equal(both?.resourceUrl, null);
+
+  assert.equal(normalizeSelfGuidedList({ data: [raw, { title: "мусор" }] }).length, 1);
+  assert.equal(normalizeSelfGuidedList(null).length, 0);
+
+  assert.equal(selfGuidedSupported(4), false);
+  assert.equal(selfGuidedSupported(5), true);
+  assert.equal(selfGuidedSupported(11), true);
+  assert.equal(selfGuidedGradeParam(6), "5-8");
+  assert.equal(selfGuidedGradeParam(10), "9-11");
+
+  assert.match(selfGuidedErrorText(400, "grade_not_supported"), /класса/);
+  assert.match(selfGuidedErrorText(404, "step_not_found"), /не опубликовано/);
+  assert.equal(selfGuidedEmptyReason(404, "profession_not_found"), "hide");
+  assert.equal(selfGuidedEmptyReason(500), "message");
+
+  assert.match(page, /<SelfGuidedTrial/);
+  assert.match(readFileSync(new URL("../app/SelfGuidedTrial.tsx", import.meta.url), "utf8"), /Самостоятельная проба/);
 });

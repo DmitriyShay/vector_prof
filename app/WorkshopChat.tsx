@@ -4,8 +4,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ASSISTANT_CONVERSATIONS_PATH,
+  QUESTION_MAX,
+  workshopSource,
   checkQuestion,
   isConversationId,
+  questionAllowance,
   mockAnswer,
   postQuestion,
   statusNote,
@@ -27,8 +30,10 @@ type Props = {
   /** Ученику 9–11 класса показываем мастерскую сразу; младшим — по кнопке. */
   defaultOpen?: boolean;
   grade: number;
-  /** Живой запрос возможен только для своей сессии с подтверждённым аккаунтом. */
+  /** Живой запрос к серверу (иначе прототип). Анонимный доступ тоже разрешён. */
   allowLive?: boolean;
+  /** Есть ли подтверждённый аккаунт — влияет только на лимиты и подсказки. */
+  authenticated?: boolean;
 };
 
 type Banner = { tone: "mock" | "error" | "notice"; text: string; retry?: boolean };
@@ -57,6 +62,7 @@ export default function WorkshopChat({
   defaultOpen = false,
   grade,
   allowLive = true,
+  authenticated = false,
 }: Props) {
   const [open, setOpen] = useState(defaultOpen);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -76,7 +82,7 @@ export default function WorkshopChat({
     [professionId, professionName, facts]
   );
   const questions = useMemo(() => suggestedQuestions(professionName), [professionName]);
-  const junior = grade > 0 && grade <= 8;
+  const junior = grade > 0 && grade <= 5;
 
   // Новая профессия — новый диалог. Старая история не смешивается.
   useEffect(() => {
@@ -99,6 +105,7 @@ export default function WorkshopChat({
         const response = await fetch(`${ASSISTANT_CONVERSATIONS_PATH}?conversation_id=${encodeURIComponent(conversationId)}`, {
           credentials: "same-origin",
           cache: "no-store",
+          headers: {"X-Session-ID":sessionId},
         });
         if (!response.ok) return;
         const body = await response.json().catch(() => null);
@@ -117,7 +124,7 @@ export default function WorkshopChat({
             const sources = Array.isArray(row.sources)
               ? row.sources
                   .filter((item: unknown): item is { id: string; title: string } => Boolean(item && typeof item === "object" && "id" in item && "title" in item))
-                  .map((item: { id: string; title: string }) => ({ id: item.id, title: item.title }))
+                  .map((item: { id: string; title: string }) => workshopSource(item))
               : [];
             const at = typeof row.created_at === "string" ? new Date(row.created_at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "";
             return [
@@ -135,6 +142,17 @@ export default function WorkshopChat({
       active = false;
     };
   }, [open, mode, conversationId, restored]);
+
+  useEffect(() => {
+    if (!open || !allowLive || conversationId || !sessionId || !professionId) return;
+    let active=true;
+    void fetch(ASSISTANT_CONVERSATIONS_PATH,{credentials:'same-origin',cache:'no-store',headers:{'X-Session-ID':sessionId}})
+      .then(r=>r.ok?r.json():null).then(body=>{
+       const found=body?.data?.find((row:{profession_id:string;id:string})=>row.profession_id===professionId);
+       if(active&&found){setConversationId(found.id);setMode('live');}
+      }).catch(()=>{});
+    return ()=>{active=false;};
+  },[open,allowLive,conversationId,sessionId,professionId]);
 
   useEffect(() => {
     if (open && typeof endRef.current?.scrollIntoView === "function") {
@@ -181,7 +199,7 @@ export default function WorkshopChat({
         setBusy(false);
         return;
       }
-      const info = workshopError(outcome.status, outcome.code);
+      const info = workshopError(outcome.status, outcome.code, { authenticated });
       if (outcome.status === 503) {
         // Сервер явно сказал, что функция выключена — переходим в прототип.
         setMode("prototype");
@@ -248,11 +266,17 @@ export default function WorkshopChat({
     <section className="workshop" aria-labelledby="workshop-title">
       <div className="workshop-head">
         <div>
-          <span className="workshop-eyebrow">МАСТЕРСКАЯ · ВОПРОСЫ О ПРОФЕССИИ</span>
-          <h2 id="workshop-title">Спросить о профессии «{professionName || "выбранной"}»</h2>
+          <span className="workshop-eyebrow">SOFI · ПРИМЕРОЧНАЯ · ВОПРОСЫ О ПРОФЕССИИ</span>
+          <h2 id="workshop-title">Sofi — помощник по профессии «{professionName || "выбранной"}»</h2>
           <p>
-            Здесь можно уточнить детали по выбранному направлению. История диалога хранится только в этом сервисе и не смешивается с
-            другими профессиями.
+            Отвечает только по выбранной профессии и опирается на проверенный каталог «Вектора». История диалога хранится в сервисе и
+            не смешивается с другими профессиями.
+          </p>
+          <p className="workshop-access">
+            {authenticated
+              ? "Доступно с аккаунтом: " + questionAllowance(true).label + "."
+              : "Вход не обязателен: без него доступно " + questionAllowance(false).label + ", с аккаунтом — до " +
+                questionAllowance(true).label + "."}
           </p>
         </div>
         <div className="workshop-head-actions">
@@ -349,11 +373,11 @@ export default function WorkshopChat({
                       {message.sources!.map((source) => (
                         <a
                           key={source.id}
-                          href={`#profession-${encodeURIComponent(source.id)}`}
+                          href={source.url || `#profession-${encodeURIComponent(source.id)}`} rel={source.url?"noopener noreferrer":undefined} target={source.url?"_blank":undefined}
                           title="Открыть карточку профессии в каталоге"
                           onClick={(event) => event.preventDefault()}
                         >
-                          {source.title}
+                          {source.title}{source.url && ` · Внешний источник, не проверено · ${source.accessed_at?.slice(0,10)}`}
                         </a>
                       ))}
                     </div>
@@ -394,8 +418,8 @@ export default function WorkshopChat({
               aria-describedby={fieldError ? "workshop-field-error" : undefined}
             />
             <div className="workshop-form-row">
-              <small className={draft.trim().length > 2000 ? "workshop-counter over" : "workshop-counter"}>
-                {draft.trim().length} / 2000
+              <small className={draft.trim().length > QUESTION_MAX ? "workshop-counter over" : "workshop-counter"}>
+                {draft.trim().length} / {QUESTION_MAX}
               </small>
               <button type="submit" className="pill primary small" disabled={busy || draft.trim().length === 0}>
                 {busy ? "Отправляем…" : "Спросить →"}
@@ -409,8 +433,9 @@ export default function WorkshopChat({
           </form>
 
           <p className="workshop-footnote">
-            Мастерская отвечает только по выбранной профессии и ссылается на каталог «Вектора». Личные данные и идентификаторы не
-            передаются в ссылках, а история не сохраняется в браузере.
+            Sofi отвечает только по выбранной профессии и ссылается на каталог «Вектора». Ссылки вне каталога помечаются как
+            внешние и непроверенные, с датой обращения. Личные данные и идентификаторы не передаются в ссылках, а история не
+            сохраняется в браузере.
           </p>
         </div>
       )}

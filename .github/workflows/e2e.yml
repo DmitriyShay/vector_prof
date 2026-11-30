@@ -90,6 +90,13 @@ jobs:
           fi
           exit $STATUS
 
+      - name: Show server logs on failure
+        if: failure()
+        run: |
+          for f in e2e/logs/backend.log e2e/logs/frontend.log; do
+            [ -f "$f" ] || continue
+            echo "::error title=$f::$(tail -c 900 "$f" | tr '\n' ' ')"
+          done
       - uses: actions/upload-artifact@v6
         if: always()
         with:

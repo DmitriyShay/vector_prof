@@ -9,8 +9,6 @@
  * без организатора и записи, поэтому в интерфейсе оно помечается отдельно.
  */
 
-export type SelfGuidedGrade = number | "5-8" | "9-11";
-
 export type SelfGuidedStep = {
   stepId: string;
   title: string;
@@ -88,18 +86,9 @@ export function normalizeSelfGuidedList(value: unknown): SelfGuidedStep[] {
   return rows.map(normalizeSelfGuidedStep).filter((item): item is SelfGuidedStep => Boolean(item));
 }
 
-/** Задания есть только для 5–11 классов; младшим блок не показываем. */
+/** Карточки профессий и самостоятельные пробы показываются с 6 класса. */
 export function selfGuidedSupported(grade: number): boolean {
-  return Number.isInteger(grade) && grade >= 5 && grade <= 11;
-}
-
-/**
- * Тир для запроса. Пока бэкенд поддерживает 5-8/9-11, пятёрку относим к 5-8
- * (в SA-01 v1.1 она в тире 1–5 для гипотез, но задания для неё описаны в 5-8).
- */
-export function selfGuidedGradeParam(grade: number): SelfGuidedGrade {
-  if (grade >= 9) return "9-11";
-  return "5-8";
+  return Number.isInteger(grade) && grade >= 6 && grade <= 11;
 }
 
 export function selfGuidedErrorText(status: number, code?: string): string {

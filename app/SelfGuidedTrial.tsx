@@ -7,14 +7,13 @@ import {
   normalizeSelfGuidedList,
   selfGuidedEmptyReason,
   selfGuidedErrorText,
-  selfGuidedGradeParam,
   selfGuidedSupported,
   type SelfGuidedStep,
 } from "@/lib/self-guided-view";
 import "./self-guided.css";
 
 type Props = {
-  /** Канонический id профессии: UUID или prof_XXX. */
+  /** Канонический id профессии: prof_XXX. */
   professionId: string | null;
   professionName: string;
   grade: number;
@@ -41,7 +40,7 @@ export default function SelfGuidedTrial({ professionId, professionName, grade, o
     const controller = new AbortController();
     let active = true;
     setState({ kind: "loading" });
-    void fetchSelfGuidedSteps({ professionId, grade: selfGuidedGradeParam(grade), fetchImpl: (input, init) => fetch(input as RequestInfo, { ...init, signal: controller.signal }) })
+    void fetchSelfGuidedSteps({ professionId, grade, fetchImpl: (input, init) => fetch(input as RequestInfo, { ...init, signal: controller.signal }) })
       .then((payload) => {
         if (!active) return;
         const steps = normalizeSelfGuidedList(payload);
@@ -62,7 +61,7 @@ export default function SelfGuidedTrial({ professionId, professionName, grade, o
     };
   }, [supported, professionId, grade]);
 
-  if (state.kind === "hidden") return null;
+  if (!supported || state.kind === "hidden") return null;
 
   if (state.kind === "loading") {
     return (
@@ -91,7 +90,7 @@ export default function SelfGuidedTrial({ professionId, professionName, grade, o
     <section className="self-guided-card" aria-labelledby="self-guided-title">
       <div className="self-guided-head">
         <span className="self-guided-badge">✦ Самостоятельная проба</span>
-        <span className="self-guided-note">Без записи и организатора · {step.gradeBand === "9-11" ? "9–11 классы" : "5–8 классы"}</span>
+        <span className="self-guided-note">Без записи и организатора · {step.gradeBand === "9-11" ? "9–11 классы" : "6–8 классы"}</span>
       </div>
       <h2 id="self-guided-title">{step.title}</h2>
       <p className="self-guided-task">{step.task || "Описание задания уточняется."}</p>

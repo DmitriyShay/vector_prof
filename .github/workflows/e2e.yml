@@ -3,6 +3,8 @@ name: E2E (account + journey)
 # Сквозные тесты FE-03/04 (аккаунт) и сценариев диагностики: Playwright на изолированном стенде.
 # Стенд поднимается так же, как локально: Postgres на 55432 + миграции + сиды + dev-серверы.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
   pull_request:
     paths:

@@ -8,9 +8,6 @@
  */
 export type GradeBand = "1-5" | "6-8" | "9-11";
 
-/** Совместимость с прежним именем, пока backend-тир не переименован. */
-export type LegacyGradeBand = "1-4" | "5-8" | "9-11";
-
 export const GRADE_BANDS: ReadonlyArray<{ band: GradeBand; label: string; min: number; max: number }> = [
   { band: "1-5", label: "1–5 классы", min: 1, max: 5 },
   { band: "6-8", label: "6–8 классы", min: 6, max: 8 },
@@ -38,19 +35,6 @@ export function showsProfessions(grade: number): boolean {
 
 export function showsEducationPrograms(grade: number): boolean {
   return gradeBand(grade) === "9-11";
-}
-
-/**
- * Какие подписи ждёт backend в generation.tier / promptVersion.
- * Пока сервер идёт по старым тирам, шлём согласованные значения:
- * 1–4 → "1-4", 5 → "1-5" (переходный 5 класс), 6–8 → "6-8", 9–11 → "9-11".
- * Когда backend перейдёт на 1–5, достаточно поменять эту функцию.
- */
-export function backendTier(grade: number): LegacyGradeBand | "1-5" | "6-8" {
-  const band = gradeBand(grade);
-  if (band === "9-11") return "9-11";
-  if (band === "6-8") return "6-8";
-  return grade >= 5 ? "1-5" : "1-4";
 }
 
 /** Пояснение «что показываем» для баннеров и подсказок. */

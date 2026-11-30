@@ -33,8 +33,8 @@ test("FE-01: главная ведёт в выбор из трёх входов 
   assert.match(page, /view==="start"&&<StartChoices/);
   assert.match(page, /setView\("start"\)/);
   // Возрастные группы и переход в анкету остаются доступными.
-  assert.match(page, /1–4 классы/);
-  assert.match(page, /5–8 классы/);
+  assert.match(page, /1–5 классы/);
+  assert.match(page, /6–8 классы/);
   assert.match(page, /9–11 классы/);
   for (const entry of ["Пройти анкету", "Посмотреть демо", "Загрузить PDF"]) {
     assert.ok(start.includes(entry), `нет входа: ${entry}`);
@@ -336,4 +336,29 @@ test("FE-12: самостоятельные пробы нормализуютс�
 
   assert.match(page, /<SelfGuidedTrial/);
   assert.match(readFileSync(new URL("../app/SelfGuidedTrial.tsx", import.meta.url), "utf8"), /Самостоятельная проба/);
+});
+
+// ---- FE-08 / FE-10 -------------------------------------------------------
+
+test("FE-08: внутренние экраны возвращают на главную и подписаны этапами", () => {
+  assert.match(page, /← На главную/);
+  assert.match(page, /Этап 3 из 5 · Профиль профессии/);
+  assert.match(page, /Этап 4 из 5 · Возможности по профессии/);
+  assert.match(page, /Этап 5 из 5 · Мой профессиональный маршрут/);
+  // Контекст (режим/класс/ученик) переживает перезагрузку, маршрут — в localStorage.
+  assert.match(page, /sessionStorage\.setItem\("vector-active-context"/);
+  assert.match(page, /sessionStorage\.getItem\("vector-active-context"/);
+});
+
+test("FE-10: форма отзыва совпадает с BE-14 и не создаёт дубль при повторе", () => {
+  const actions = readFileSync(new URL("../app/RouteActions.tsx", import.meta.url), "utf8");
+  for (const field of ["clarity", "recommendations", "navigation", "usefulness"]) {
+    assert.ok(actions.includes(`['${field}',`), `нет оценки ${field}`);
+  }
+  assert.match(actions, /comment/);
+  assert.match(actions, /request_id/);
+  // Один и тот же request_id при повторе: сервер отвечает ON CONFLICT DO NOTHING.
+  assert.match(actions, /pending\.current\.fingerprint !== fingerprint/);
+  assert.match(actions, /status !== 'saved'/);
+  assert.match(actions, /Спасибо! Твой отзыв сохранён/);
 });

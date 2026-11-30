@@ -28,7 +28,16 @@ jobs:
           for i in $(seq 1 40); do curl -fsS http://127.0.0.1:3001/ >/dev/null && exit 0; sleep 2; done
           cat /tmp/vector-next.log
           exit 1
-      - run: node tests/responsive-smoke.mjs
+      - name: Responsive smoke
+        run: |
+          set +e
+          node tests/responsive-smoke.mjs 2>&1 | tee /tmp/smoke.log
+          STATUS=${PIPESTATUS[0]}
+          if [ $STATUS -ne 0 ]; then
+            # Причина видна в первых строках отчёта, а логи джобы не всегда доступны.
+            echo "::error title=responsive smoke::$(grep -v '^\s*$' /tmp/smoke.log | head -12 | cut -c1-200 | tr '\n' ' ' | cut -c1-900)"
+          fi
+          exit $STATUS
       - uses: actions/upload-artifact@v6
         if: always()
         with:

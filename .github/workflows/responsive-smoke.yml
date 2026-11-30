@@ -35,7 +35,8 @@ jobs:
           STATUS=${PIPESTATUS[0]}
           if [ $STATUS -ne 0 ]; then
             # Причина видна в первых строках отчёта, а логи джобы не всегда доступны.
-            echo "::error title=responsive smoke::$(grep -v '^\s*$' /tmp/smoke.log | head -12 | cut -c1-200 | tr '\n' ' ' | cut -c1-900)"
+            REASON=$(sed -n '/ПРОВАЛЫ/,/^}/p' /tmp/smoke.log | grep '^  - ' | head -6 | cut -c1-160 | tr '\n' ' ')
+            echo "::error title=responsive smoke::${REASON:-см. report.json в артефакте}"
           fi
           exit $STATUS
       - uses: actions/upload-artifact@v6

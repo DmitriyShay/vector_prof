@@ -87,7 +87,8 @@ jobs:
           npm run test:e2e 2>&1 | tee /tmp/playwright.log
           STATUS=${PIPESTATUS[0]}
           if [ $STATUS -ne 0 ]; then
-            FAILED=$(grep -E "^\s+[0-9]+\) |Error:|expect\(|Timed out|pw:webserver|exited|EADDR|Cannot find|Module not found" /tmp/playwright.log | head -25 | tr '\n' ' ' | tail -c 900)
+            # Причина обычно в начале лога — берём первые ошибки, а не хвост.
+            FAILED=$(grep -E "Error|error|Cannot find|Module not found|EADDR|refus" /tmp/playwright.log | head -6 | cut -c1-220 | tr '\n' ' ' | cut -c1-900)
             echo "::error title=E2E failed::${FAILED}"
           fi
           exit $STATUS

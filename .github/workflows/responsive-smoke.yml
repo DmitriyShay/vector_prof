@@ -17,10 +17,10 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci
-      - run: npm install --no-save playwright
-      # --with-deps требует sudo/apt; на образе ubuntu-latest библиотеки уже есть.
+      # Ставим браузер той версией Playwright, что в package-lock (@playwright/test),
+      # и вместе с headless shell: chromium.launch({headless:true}) использует его.
       - name: Install Chromium
-        run: npx playwright install chromium --no-shell
+        run: ./node_modules/.bin/playwright install chromium
       - name: Build and start frontend
         run: |
           npm run build

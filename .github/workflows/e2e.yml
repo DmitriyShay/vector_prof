@@ -17,7 +17,7 @@ on:
 
 jobs:
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
       postgres:
@@ -40,8 +40,8 @@ jobs:
       SESSION_PROOF_ENFORCED: 'true'
       SESSION_PROOF_SECRET: local-stand-e2e-proof-secret-32b
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: npm
@@ -57,8 +57,9 @@ jobs:
           npm run db:migrate
           npm run db:seed
 
-      # Образ ubuntu-latest уже содержит системные библиотеки Chromium: --with-deps
-      # требует sudo/apt и падает. Вызываем локальный бинарь, а не npx (не тянет пакет заново).
+      # Раннер закреплён на ubuntu-24.04: Playwright 1.58 не поддерживает Chromium
+      # на ubuntu26.04 ("Playwright does not support chromium on ubuntu26.04-x64").
+      # Системные библиотеки в образе уже есть, поэтому без --with-deps (он требует sudo).
       - name: Playwright diagnostics
         run: |
           node -e "console.log('playwright:', require('@playwright/test/package.json').version)"
@@ -81,7 +82,7 @@ jobs:
       - name: Run Playwright
         run: npm run test:e2e
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: e2e-logs

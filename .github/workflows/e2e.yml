@@ -57,10 +57,17 @@ jobs:
           npm run db:migrate
           npm run db:seed
 
-      # Образ GitHub Actions для ubuntu-latest уже содержит нужные библиотеки:
-      # --with-deps требует sudo/apt и на раннере падает (exit 1 за ~1 с).
+      # Образ ubuntu-latest уже содержит системные библиотеки Chromium: --with-deps
+      # требует sudo/apt и падает. Вызываем локальный бинарь, а не npx (не тянет пакет заново).
+      - name: Playwright diagnostics
+        run: |
+          node -e "console.log('playwright:', require('@playwright/test/package.json').version)"
+          ls -l node_modules/.bin/playwright
+          ./node_modules/.bin/playwright --version
       - name: Install Chromium for Playwright
-        run: npx playwright install chromium --no-shell
+        env:
+          DEBUG: pw:install
+        run: ./node_modules/.bin/playwright install chromium
 
       - name: Run Playwright
         run: npm run test:e2e

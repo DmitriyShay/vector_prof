@@ -24,6 +24,24 @@ test("email transport stays closed in production until http or smtp is configure
     SMTP_PORT: "2525",
     SMTP_FROM: "vector@example.test",
   }).transport, "smtp");
+  assert.equal(productionDeliveryReady({
+    NODE_ENV: "production",
+    AUTH_EMAIL_TRANSPORT: "smtp",
+    SMTP_HOST: "smtp.mail.ru",
+    SMTP_PORT: "465",
+    SMTP_SECURE: "true",
+    SMTP_FROM: "vector@example.test",
+  }), false);
+  assert.equal(productionDeliveryReady({
+    NODE_ENV: "production",
+    AUTH_EMAIL_TRANSPORT: "smtp",
+    SMTP_HOST: "smtp.mail.ru",
+    SMTP_PORT: "465",
+    SMTP_SECURE: "true",
+    SMTP_FROM: "vector@example.test",
+    SMTP_USER: "vector@example.test",
+    SMTP_PASSWORD: "app-password",
+  }), true);
 });
 
 test("http delivery retries and does not put the code into the error", async () => {
@@ -131,6 +149,58 @@ test("smtp classifies auth and recipient failures without exposing the password"
   );
 });
 
+test("smtp report attachment keeps the pdf and does not print the password", async () => {
+  const pdf = Buffer.from("%PDF-1.4 report");
+  const sent: string[] = [];
+  const replies = ["220 local\r\n", "250 hello\r\n", "235 ok\r\n", "250 from\r\n", "250 to\r\n", "354 go\r\n", "250 queued\r\n"];
+  await smtpExchange({
+    write: (chunk) => sent.push(chunk),
+    read: async () => replies.shift() ?? "",
+    close: () => undefined,
+  }, {
+    transport: "smtp",
+    host: "127.0.0.1",
+    port: 2525,
+    from: "vector@example.test",
+    user: "mailer",
+    password: "local-only-secret",
+    secure: false,
+  }, {
+    to: "student@example.test",
+    purpose: "report",
+    code: "",
+    subject: "Вектор — индивидуальный маршрут",
+    text: "Во вложении маршрут.",
+    attachment: { filename: "vector-route.pdf", contentType: "application/pdf", bytes: pdf },
+  });
+  const transcript = sent.join("");
+  assert.match(transcript, /Content-Disposition: attachment; filename="vector-route.pdf"/);
+  assert.match(transcript, new RegExp(pdf.toString("base64").slice(0, 24)));
+  assert.equal(transcript.includes("local-only-secret"), false);
+  assert.equal(transcript.includes("student@example.test\r\n\r\n"), false);
+});
+
+test("file transport stores a report pdf without sending smtp", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "vector-report-"));
+  const pdf = Buffer.from("%PDF-1.4 local-report");
+  const { deliverReportEmail } = await import("../lib/auth/email-delivery.ts");
+  await deliverReportEmail({
+    NODE_ENV: "test",
+    AUTH_EMAIL_TRANSPORT: "file",
+    AUTH_EMAIL_FILE_DIR: directory,
+  }, {
+    to: "student@example.test",
+    purpose: "report",
+    code: "",
+    text: "Во вложении маршрут.",
+    attachment: { filename: "vector-route.pdf", contentType: "application/pdf", bytes: pdf },
+  });
+  const files = fs.readdirSync(directory);
+  assert.equal(files.length, 1);
+  assert.equal(fs.readFileSync(path.join(directory, files[0] ?? "")).equals(pdf), true);
+  assert.equal(files[0]?.includes("student@example.test"), false);
+});
+
 test("smtp test command does not connect or print the password", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "vector-smtp-"));
   const envFile = path.join(directory, "smtp.env");
@@ -155,4 +225,26 @@ test("smtp test command does not connect or print the password", () => {
   assert.equal(result.status, 0);
   assert.match(output, /не отправлялось/);
   assert.equal(output.includes("super-secret-value"), false);
+});
+
+
+test("external SMTP without TLS fails closed before any network or AUTH operation", async()=>{
+  const {checkSmtpConnectivity,deliverSmtpOnce}=await import("../lib/auth/email-delivery.ts");
+  const env={NODE_ENV:"production",AUTH_EMAIL_TRANSPORT:"smtp",SMTP_HOST:"smtp.mail.ru",SMTP_PORT:"587",SMTP_SECURE:"false",SMTP_FROM:"vector_codes@mail.ru",SMTP_USER:"mailer",SMTP_PASSWORD:"synthetic-secret"};
+  assert.equal(productionDeliveryReady(env),false);
+  let connected=false;
+  const result=await checkSmtpConnectivity(env,async()=>{connected=true;throw Error("must not connect");});
+  assert.equal(result.status,"failed");assert.equal(result.code,"tls");assert.equal(connected,false);
+  const plan=emailTransportPlan(env);assert.equal(plan.transport,"smtp");
+  if(plan.transport==="smtp")await assert.rejects(()=>deliverSmtpOnce(plan,message),(e:unknown)=>e instanceof DeliveryError&&e.category==="tls");
+});
+test("SMTP probe checks greeting and TLS-protected authentication without sending email",async()=>{
+  const {checkSmtpConnectivity}=await import("../lib/auth/email-delivery.ts");
+  const sent:string[]=[];let closed=false;
+  const env={NODE_ENV:"production",AUTH_EMAIL_TRANSPORT:"smtp",SMTP_HOST:"smtp.mail.ru",SMTP_PORT:"465",SMTP_SECURE:"true",SMTP_FROM:"vector_codes@mail.ru",SMTP_USER:"mailer",SMTP_PASSWORD:"synthetic-secret"};
+  const replies=["220 ready\r\n","250 hello\r\n","235 ok\r\n"];
+  const result=await checkSmtpConnectivity(env,async()=>({write:s=>sent.push(s),read:async()=>replies.shift()??"",close:()=>{closed=true;}}));
+  assert.equal(result.status,"ok");assert.equal(result.authenticated,true);assert.equal(result.senderMatchesExpected,true);assert.equal(closed,true);
+  assert.equal(sent.length,3);assert.match(sent[0],/^EHLO /);assert.match(sent[1],/^AUTH PLAIN /);assert.equal(sent[2],"QUIT\r\n");
+  assert.equal(sent.some(x=>/^(MAIL FROM|RCPT TO|DATA)/.test(x)),false);assert.equal(JSON.stringify(result).includes("synthetic-secret"),false);
 });

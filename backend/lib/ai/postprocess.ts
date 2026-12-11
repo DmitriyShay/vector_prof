@@ -124,6 +124,8 @@ function riasecSimilarity(
   return Math.max(0, dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm)));
 }
 
+const maxPerIndustry = 5;
+
 function diversifyWithMmr(
   ranked: CleanHypothesis[],
   limit: number,
@@ -137,9 +139,11 @@ function diversifyWithMmr(
   while (remaining.length > 0 && selected.length < limit) {
     let bestIndex = -1;
     let bestScore = Number.NEGATIVE_INFINITY;
+    let deferredIndex = -1;
+    let deferredScore = Number.NEGATIVE_INFINITY;
 
     for (const [index, candidate] of remaining.entries()) {
-      if ((industryCounts.get(candidate.industry_id) ?? 0) >= 2) continue;
+      if ((industryCounts.get(candidate.industry_id) ?? 0) >= maxPerIndustry) continue;
       const relevance = 1 / (ranked.indexOf(candidate) + 1);
       const maxSimilarity = selected.reduce(
         (maximum, chosen) =>
@@ -152,14 +156,20 @@ function diversifyWithMmr(
           ),
         0
       );
-      if (maxSimilarity > 0.95) continue;
       const score = lambda * relevance - (1 - lambda) * maxSimilarity;
+      // Similar profession profiles reduce diversity, but cannot invalidate
+      // a distinct, already validated and evidenced profession.
+      if (maxSimilarity > 0.95) {
+        if (score > deferredScore) { deferredScore = score; deferredIndex = index; }
+        continue;
+      }
       if (score > bestScore) {
         bestScore = score;
         bestIndex = index;
       }
     }
 
+    if (bestIndex < 0) bestIndex = deferredIndex;
     if (bestIndex < 0) break;
     const [chosen] = remaining.splice(bestIndex, 1);
     selected.push(chosen);
@@ -189,6 +199,7 @@ export async function postprocess(
 
   const warnings = new Set<string>();
   const enriched: CleanHypothesis[] = [];
+  const seenProfessionIds = new Set<string>();
 
   for (const hypothesis of rawHypotheses) {
     const candidate = ctx.candidatesMap[hypothesis.profession_id];
@@ -200,6 +211,12 @@ export async function postprocess(
     ) {
       continue;
     }
+
+    if (seenProfessionIds.has(hypothesis.profession_id)) {
+      warnings.add("duplicate_profession");
+      continue;
+    }
+    seenProfessionIds.add(hypothesis.profession_id);
 
     const showSalary = tierConfig.show.salary === true;
     const showPrograms = tierConfig.show.programs === true;
@@ -307,7 +324,7 @@ export async function postprocess(
 
   enriched.sort((a, b) => compareProfessionRank(a.profession_id, b.profession_id, ctx));
 
-  const maxPerIndustry = 2;
+  
   const ranked = ctx.auditDiversification === "soft" ? enriched
     : (ctx.auditDiversification === "mmr" || ragConfig.enable_riasec_mmr) && ctx.diversify !== false
     ? diversifyWithMmr(enriched, tierConfig.max_items, ctx.candidatesMap)
@@ -322,6 +339,7 @@ export async function postprocess(
     hypothesis.rank = index + 1;
   });
   if (rawHypotheses.length > 0 && hypotheses.length === 0) warnings.add("no_valid_hypotheses");
+  if (hypotheses.length > 0 && hypotheses.length < tierConfig.max_items) warnings.add("insufficient_profession_hypotheses");
 
   return { hypotheses, warnings: [...warnings] };
 }

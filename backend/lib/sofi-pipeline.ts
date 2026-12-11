@@ -13,6 +13,7 @@ import { buildElementaryTargets } from "@/lib/ai/elementary";
 import { EmbeddingQueryConfigError, embeddingQueryVersion, readEmbeddingQueryMode } from "@/lib/ai/embedding-query";
 import { AiConfigError, assertNoMockEmbeddingsInProduction } from "@/lib/ai/runtime-guards";
 import { generateValidatedResponse } from "@/lib/ai/generate";
+import { classifyFallback, createGenerationCounters, safeRetrievalCodes, type FallbackReason } from "@/lib/ai/generation-diagnostics";
 import { OpenAICompatibleClient } from "@/lib/ai/llm/openaiCompatible";
 import { postprocess, type PostprocessContext } from "@/lib/ai/postprocess";
 import { buildPrompt } from "@/lib/ai/prompts";
@@ -61,6 +62,7 @@ function emptyRetrieval(reason: string) {
     coverageGap: true,
     uncoveredAnswerRefs: [] as string[],
     mode: "lexical" as const,
+    embeddingDurationMs: null,
     warnings: [reason],
   };
 }
@@ -88,6 +90,11 @@ export async function runSofiPipeline(
   audit?: SofiAudit
 ): Promise<SofiModuleResult> {
   assertNoMockEmbeddingsInProduction();
+  const pipelineStartedAt=Date.now();
+  const counters=createGenerationCounters();
+  let fallbackReason:FallbackReason|null=null;
+  let promptCandidates=0;
+  let validatedHypotheses:number|null=null;
   const { prepared } = input;
   const grade = prepared.student.school_grade;
   const dossier = buildDossier(prepared.rawAnswers, prepared.student);
@@ -116,7 +123,7 @@ export async function runSofiPipeline(
     ])
   );
 
-  let retrieval;
+  let retrieval: RetrievalResult;
   try {
     retrieval = await retrieve(dossier, {
       deadlineAt: Date.now() + ragConfig.embedding_timeout_ms,
@@ -126,7 +133,7 @@ export async function runSofiPipeline(
     if (error instanceof EmbeddingQueryConfigError || error instanceof AiConfigError) throw error;
     console.warn(
       "[AI] Подбор по каталогу не выполнен; включён retrieval-only fallback.",
-      error instanceof Error ? error.message : "unknown error"
+      { code: "retrieval_failed" }
     );
     retrieval = emptyRetrieval("retrieval_failed");
   }
@@ -147,7 +154,8 @@ export async function runSofiPipeline(
   );
   const cached = getFromCache(cacheKey);
   if (!audit && isSofiResult(cached)) {
-    return cached;
+    const diagnostics=cached.generation?.diagnostics;
+    return diagnostics && cached.generation ? {...cached, generation:{...cached.generation, diagnostics:{...diagnostics,cacheHit:true,requests:0,responses:0,validationErrors:0,lastRequestError:null,reportedTokens:null,usageComplete:false,reportedCostUsd:null,costComplete:false,embeddingDurationMs:retrieval.embeddingDurationMs??null,pipelineDurationMs:Date.now()-pipelineStartedAt}}} : cached;
   }
 
   const postprocessContext: PostprocessContext = {
@@ -175,6 +183,7 @@ export async function runSofiPipeline(
   if (audit?.retrievalOnly || signalAnswers.length < agePolicy.min_signal_answers) {
     audit?.onGeneration?.({ status: signalAnswers.length < agePolicy.min_signal_answers ? "low_signal" : "retrieval_only_requested" });
     mode = "retrieval_only";
+    fallbackReason=signalAnswers.length < agePolicy.min_signal_answers ? "low_signal" : "requested";
     result = await buildFallbackResponse({
       dossier,
       retrieval,
@@ -195,7 +204,7 @@ export async function runSofiPipeline(
             ...retrieval.industryIds.slice(0, ragConfig.top_k_industries),
             ...candidateIds.map((id) => candidates[id].industry_id),
           ])];
-      const candidateSet = new Set(candidateIds);
+      const candidateSet = new Set(tier === "1-4" ? [] : candidateIds);
       const tierCandidates = tier === "1-4"
         ? []
         : candidateIds.flatMap((id) => {
@@ -221,6 +230,7 @@ export async function runSofiPipeline(
               })) : [],
             }];
           });
+      promptCandidates=tierCandidates.length;
       const supportingRefs = new Set(tierCandidates.flatMap((candidate) => candidate.evidence_refs));
       const promptAnswers = elementary
         ? signalAnswers
@@ -234,6 +244,7 @@ export async function runSofiPipeline(
         catalogProfessionIds: new Set(Object.keys(candidates)),
         candidateProfessionIds: candidateSet,
         industryIds: new Set(industryCandidateIds),
+        ...(elementary ? { industryEvidenceRefs: Object.fromEntries(elementary.targets.map(target => [target.industry_id, new Set(target.evidence_refs)])) } : {}),
         answerRefs: new Set(promptAnswers.map((answer) => answer.ref)),
         activityTypes: new Set(activityOptions.map((trial) => trial.trial_id)),
         candidateEvidenceRefs: Object.fromEntries(tierCandidates.map((p) => [p.profession_id, new Set(p.evidence_refs)])),
@@ -297,9 +308,10 @@ export async function runSofiPipeline(
                 industry_id: industryId,
                 name: industriesMap[industryId] ?? industryId,
                 hit_strength: retrieval.industryScores[industryId] ?? 0,
+                ...(elementary ? { evidence_refs: elementary.targets.find(target => target.industry_id === industryId)?.evidence_refs ?? [] } : {}),
               })),
               candidates: tierCandidates,
-              activity_link_contract: "activity_links[].type must be an activity_id from activity_types; use only supplied evidence refs",
+              activity_link_contract: tier === "1-4" ? "activity_ids must contain only supplied activity_id values; no activity_links field" : "activity_links[].type must be an activity_id from activity_types; use only supplied evidence refs",
               activity_types: activityOptions.map((trial) => ({
                 activity_id: trial.trial_id,
                 title: trial.title,
@@ -313,11 +325,16 @@ export async function runSofiPipeline(
         ],
         validationContext,
         Date.now() + llmConfig.total_deadline_ms,
-        audit?.onGeneration,
+        (event) => {
+          if (typeof event.attempt === "number") attempts = event.attempt;
+          counters.observe(event);
+          audit?.onGeneration?.(event);
+        },
         audit?.maxTokens
       );
       attempts = generated.attempts;
       const data = generated.validation.data;
+      validatedHypotheses="hypotheses" in data ? data.hypotheses.length : null;
       audit?.onGeneration?.({ status: "validated", data });
 
       if (tier === "1-4" && "interest_tags" in data) {
@@ -376,10 +393,11 @@ export async function runSofiPipeline(
       }
     } catch (error) {
       mode = "retrieval_only";
+      fallbackReason=classifyFallback(error);
       audit?.onGeneration?.({ status: "fallback", reason: error instanceof Error ? error.message : "unknown" });
       console.warn(
         "[AI] Генерация не прошла; включён retrieval-only fallback.",
-        error instanceof Error ? error.message : "unknown error"
+        { code: fallbackReason }
       );
       result = await buildFallbackResponse({
         dossier,
@@ -414,6 +432,13 @@ export async function runSofiPipeline(
     catalogVersion,
     configVersion,
     attempts,
+    diagnostics: {
+      cacheHit:false,fallbackReason,signalAnswers:signalAnswers.length,
+      retrievalCandidates:retrieval.professionIds.length,promptCandidates,validatedHypotheses,
+      finalHypotheses:result.hypotheses?.length??0,finalActivities:result.activity_ids?.length??0,
+      retrievalWarnings:safeRetrievalCodes(retrieval.warnings),embeddingDurationMs:retrieval.embeddingDurationMs??null,
+      pipelineDurationMs:Date.now()-pipelineStartedAt,...counters.summary(),
+    },
   };
   // Do not cache degraded retrieval-only responses: a transient gateway outage
   // must not keep masking a recovered LLM or semantic retrieval service.

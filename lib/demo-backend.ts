@@ -1,5 +1,11 @@
 import { API_BASE } from "./api";
-import { generationConflictKind, presentGeneration } from "./generation-result";
+import {
+  DEFAULT_GENERATION_ERROR,
+  GENERATION_RATE_LIMITED,
+  GENERATION_SESSION_EXPIRED,
+  generationConflictKind,
+  presentGeneration,
+} from "./generation-result";
 import {
   browserSessionId,
   browserStorage,
@@ -26,6 +32,15 @@ export type ClarificationQuestion = {
   max_selections?: number;
   options: Array<{ value: string; label: string; allow_custom_text?: boolean; exclusive_with?: string[] }>;
 };
+export type GenerationQueueUpdate = { jobStatus: "pending" | "running"; queuePosition: number | null; estimatedWaitSeconds: number | null };
+function reportQueueProgress(body: Record<string, unknown>, callback?: (progress: GenerationQueueUpdate) => void) {
+  if (!callback) return;
+  const jobStatus = body.jobStatus;
+  if (jobStatus !== "pending" && jobStatus !== "running") return;
+  const queuePosition = typeof body.queuePosition === "number" && Number.isFinite(body.queuePosition) && body.queuePosition >= 1 ? body.queuePosition : null;
+  const estimatedWaitSeconds = typeof body.estimatedWaitSeconds === "number" && Number.isFinite(body.estimatedWaitSeconds) && body.estimatedWaitSeconds >= 0 ? body.estimatedWaitSeconds : null;
+  callback({ jobStatus, queuePosition, estimatedWaitSeconds });
+}
 export type GeneratedRecommendation = {
   result: Record<string, unknown>;
   notice: string | null;
@@ -58,14 +73,21 @@ function terminalJobFailure(status: number, payload: unknown): boolean {
   return Boolean(details) && typeof details === "object" && (details as { jobStatus?: unknown }).jobStatus === "failed";
 }
 
-function requestFailure(message: string, terminal: boolean): Error {
-  const error = new Error(message) as Error & { terminalJob?: boolean };
-  error.terminalJob = terminal;
-  return error;
+class GenerationRequestError extends Error {
+  readonly terminalJob: boolean;
+
+  constructor(message: string, terminalJob = false) {
+    super(message);
+    this.terminalJob = terminalJob;
+  }
 }
 
-function isTerminalJobError(error: unknown): boolean {
-  return error instanceof Error && (error as Error & { terminalJob?: boolean }).terminalJob === true;
+export function generationErrorMessage(error: unknown): string {
+  if (error instanceof GenerationRequestError) return error.message;
+  const status = error instanceof Error ? (error as Error & { status?: number }).status : undefined;
+  if (status === 410) return GENERATION_SESSION_EXPIRED;
+  if (status === 429) return GENERATION_RATE_LIMITED;
+  return DEFAULT_GENERATION_ERROR;
 }
 
 export async function backendGet<T>(path: string): Promise<T> {
@@ -133,7 +155,8 @@ async function pollGenerationJob(
   session: string,
   requestId: string,
   signal: AbortSignal | undefined,
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  onProgress?: (progress: GenerationQueueUpdate) => void
 ): Promise<GeneratedRecommendation> {
   for (let attempt = 0; attempt < 300; attempt += 1) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -143,7 +166,7 @@ async function pollGenerationJob(
       signal,
     });
     if (response.status === 410 || response.status === 403) {
-      const expired = new Error("Session expired") as Error & { status?: number };
+      const expired = new Error(GENERATION_SESSION_EXPIRED) as Error & { status?: number };
       expired.status = 410;
       throw expired;
     }
@@ -162,16 +185,17 @@ async function pollGenerationJob(
       return { result: completed.body, notice: completed.notice };
     }
     const presented = presentGeneration(response.status, parsedJson ? payload : null, parsedJson);
-    if (!presented.ok) throw requestFailure(presented.message, terminalJobFailure(response.status, payload));
+    if (!presented.ok) throw new GenerationRequestError(presented.message, terminalJobFailure(response.status, payload));
     if (!presented.pending) return { result: presented.body, notice: presented.notice };
+    reportQueueProgress(presented.body, onProgress);
     await new Promise((resolve) => setTimeout(resolve, presented.retryAfterMs));
   }
-  throw requestFailure("Рекомендации ещё собираются. Обнови страницу через минуту.", false);
+  throw new GenerationRequestError("Рекомендации ещё собираются. Вернись чуть позже.");
 }
 
 export async function resumeStoredGeneration(
   scope: SessionScope,
-  options: { signal?: AbortSignal; storage?: Pick<Storage, "getItem" | "setItem">; fetchImpl?: typeof fetch } = {}
+  options: { signal?: AbortSignal; storage?: Pick<Storage, "getItem" | "setItem">; fetchImpl?: typeof fetch; onProgress?: (progress: GenerationQueueUpdate) => void } = {}
 ): Promise<GeneratedRecommendation | { ok: false; message: string } | null> {
   const storage = options.storage ?? browserStorage(scope);
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -189,14 +213,14 @@ export async function resumeStoredGeneration(
   const active = body.activeJob;
   if (active && (active.jobStatus === "pending" || active.jobStatus === "running") && typeof active.requestId === "string") {
     try {
-      return await pollGenerationJob(headers["X-Session-ID"], active.requestId, options.signal, fetchImpl);
+      return await pollGenerationJob(headers["X-Session-ID"], active.requestId, options.signal, fetchImpl, options.onProgress);
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return null;
       if (error instanceof Error && (error as Error & { status?: number }).status === 410 && !options.signal?.aborted) {
         rotateSessionId(scope, storage);
         return { ok: false, message: "Сессия истекла. Начни анализ заново." };
       }
-      return { ok: false, message: error instanceof Error ? error.message : "Не удалось получить рекомендации." };
+      return { ok: false, message: generationErrorMessage(error) };
     }
   }
   const stored = readGenerationRequest(scope, storage);
@@ -236,6 +260,7 @@ export async function resumeStoredGeneration(
 
 export async function generateDemoWithBackend(input: {
   dossier?: StudentDossier;
+  importId?: string;
   grade: number;
   track: string;
   diagnosticAnswers?: Array<{ questionId: string; answer: unknown }>;
@@ -243,6 +268,7 @@ export async function generateDemoWithBackend(input: {
   signal?: AbortSignal;
   storage?: Pick<Storage, "getItem" | "setItem">;
   fetchImpl?: typeof fetch;
+  onProgress?: (progress: GenerationQueueUpdate) => void;
 }): Promise<GeneratedRecommendation> {
   const scope = generationSessionScope(input);
   let session = browserSessionId(scope);
@@ -255,14 +281,14 @@ export async function generateDemoWithBackend(input: {
       cache: "no-store", headers: { "X-Session-ID": session }, signal: input.signal,
     });
     if (existing.status === 200 || existing.status === 202) {
-      const finished = await pollGenerationJob(session, previousRequest.requestId, input.signal, fetchImpl);
+      const finished = await pollGenerationJob(session, previousRequest.requestId, input.signal, fetchImpl, input.onProgress);
       settleGenerationRequest(scope, storage);
       return finished;
     }
     if (existing.status === 502) {
       const failure = readPayload(await existing.text());
       if (terminalJobFailure(502, failure.payload)) settleGenerationRequest(scope, storage);
-      else throw new Error("Сервис рекомендаций временно недоступен. Попробуй ещё раз.");
+      else throw new GenerationRequestError("Сервис рекомендаций временно недоступен. Попробуй ещё раз.");
     }
     else if (![403,404,410].includes(existing.status)) throw new Error("Не удалось проверить предыдущий запрос. Попробуй позже.");
   }
@@ -273,7 +299,7 @@ export async function generateDemoWithBackend(input: {
     ...(input.dossier ? { demoStudentId: input.dossier.studentId } : {}),
   };
   try {
-    await request("/api/track/select", session, trackBody);
+    if (!input.importId) await request("/api/track/select", session, trackBody);
   } catch (error) {
     const status = error instanceof Error ? (error as Error & { status?: number }).status : undefined;
     if (status !== 409 && status !== 410 && status !== 403) throw error;
@@ -285,25 +311,33 @@ export async function generateDemoWithBackend(input: {
   const answers = input.dossier?.answers.map(({ questionId, answer }) => ({ questionId, answer }))
     ?? input.diagnosticAnswers
     ?? [];
-  if (!answers.length) throw new Error("Не заполнена исходная диагностика");
+  if (!input.importId && !answers.length) throw new Error("Не заполнена исходная диагностика");
   // A 410 at any stage means the server rejected the expired session.
   // Recreate the session and replay the user's already supplied answers once.
   // Never retry a 409 from generation: that can be an idempotency conflict.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (input.signal?.aborted) throw new DOMException("Aborted", "AbortError");
     try {
-      await request("/api/diagnostic/submit", session, { answers });
-      await request("/api/clarification/submit", session, { answers: input.clarificationAnswers });
+      let generationBody: { diagnosticId: string } | { importId: string };
+      if (input.importId) {
+        const confirmed = await request<{ importId: string; profileReadiness: string }>(`/api/diagnostics/import/${encodeURIComponent(input.importId)}/clarifications`, session, { answers: input.clarificationAnswers.map(item => ({ questionId: item.questionId, answer: item.answer.length === 1 ? item.answer[0] : { values: item.answer } })) });
+        if (confirmed.importId !== input.importId || !["ready", "ready_limited"].includes(confirmed.profileReadiness)) throw new Error("Импортированный профиль не готов. Проверь документ и уточнения.");
+        generationBody = { importId: input.importId };
+      } else {
+        const diagnostic = await request<{ diagnosticId: string }>("/api/diagnostic/submit", session, { answers, clarificationAnswers: input.clarificationAnswers });
+        if (typeof diagnostic.diagnosticId !== "string" || !diagnostic.diagnosticId) throw new Error("Сервер не подтвердил сохранение диагностики");
+        generationBody = { diagnosticId: diagnostic.diagnosticId };
+      }
       const requestId = openGenerationRequest(scope, storage);
       const response = await fetchImpl(`${API_BASE}/api/recommendations/generate`, {
         method: "POST",
         cache: "no-store",
         headers: { "Content-Type": "application/json", "X-Session-ID": session, "Idempotency-Key": requestId },
-        body: JSON.stringify({}),
+        body: JSON.stringify(generationBody),
         signal: input.signal,
       });
       if (response.status === 410) {
-        const expired = new Error("Session expired") as Error & { status?: number };
+        const expired = new Error(GENERATION_SESSION_EXPIRED) as Error & { status?: number };
         expired.status = 410;
         throw expired;
       }
@@ -312,15 +346,16 @@ export async function generateDemoWithBackend(input: {
       const presented = presentGeneration(response.status, parsedJson ? payload : null, parsedJson);
       if (!presented.ok) {
         if (terminalJobFailure(response.status, payload)) settleGenerationRequest(scope, storage);
-        throw new Error(presented.message);
+        throw new GenerationRequestError(presented.message);
       }
       if (presented.pending) {
+        reportQueueProgress(presented.body, input.onProgress);
         try {
-          const finished = await pollGenerationJob(session, presented.requestId, input.signal, fetchImpl);
+          const finished = await pollGenerationJob(session, presented.requestId, input.signal, fetchImpl, input.onProgress);
           settleGenerationRequest(scope, storage);
           return finished;
         } catch (error) {
-          if (isTerminalJobError(error)) settleGenerationRequest(scope, storage);
+          if (error instanceof GenerationRequestError && error.terminalJob) settleGenerationRequest(scope, storage);
           throw error;
         }
       }
@@ -328,7 +363,7 @@ export async function generateDemoWithBackend(input: {
       return { result: presented.body, notice: presented.notice };
     } catch (error) {
       const status = error instanceof Error ? (error as Error & { status?: number }).status : undefined;
-      if (status !== 410 || attempt !== 0 || input.signal?.aborted) throw error;
+      if (input.importId || status !== 410 || attempt !== 0 || input.signal?.aborted) throw error;
       session = rotateSessionId(scope, storage);
       await request("/api/track/select", session, trackBody);
     }

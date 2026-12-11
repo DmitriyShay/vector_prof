@@ -36,6 +36,7 @@ export interface ValidationContext {
   industryIds: Set<string>;
   answerRefs: Set<string>;
   candidateEvidenceRefs?: Record<string, Set<string>>;
+  industryEvidenceRefs?: Record<string, Set<string>>;
   activityTypes?: Set<string>;
   professionIndustryById?: Record<string, string>;
   candidateTrialIds?: Record<string, Set<string>>;
@@ -190,8 +191,11 @@ export function validateResponse(rawText: string, ctx: ValidationContext): Valid
 
   if ("hypotheses" in data) {
     let relatedPathSelected = false;
+    const seenProfessions = new Set<string>();
     data.hypotheses.forEach((hypothesis, index) => {
       const field = `hypotheses[${index}]`;
+      if (seenProfessions.has(hypothesis.profession_id)) errors.push(`${field}: повторяющийся profession_id`);
+      seenProfessions.add(hypothesis.profession_id);
       if (!ctx.catalogProfessionIds.has(hypothesis.profession_id)) {
         errors.push(`${field}: профессии ${hypothesis.profession_id} нет в каталоге`);
       }
@@ -257,11 +261,16 @@ export function validateResponse(rawText: string, ctx: ValidationContext): Valid
   }
 
   if ("interest_tags" in data) {
+    const seenIndustries = new Set<string>();
     data.interest_tags.forEach((tag, index) => {
       const field = `interest_tags[${index}]`;
       if (!ctx.industryIds.has(tag.industry_id)) {
         errors.push(`${field}: отрасли ${tag.industry_id} нет в реестре`);
       }
+      if (seenIndustries.has(tag.industry_id)) errors.push(`${field}: повторяющийся industry_id`);
+      seenIndustries.add(tag.industry_id);
+      const allowedRefs = ctx.industryEvidenceRefs?.[tag.industry_id];
+      if (allowedRefs && !tag.evidence_refs.every(ref => allowedRefs.has(ref))) errors.push(`${field}: evidence_refs не подтверждают выбранное направление`);
       checkText(tag.tag, `${field}.tag`);
       checkText(tag.why, `${field}.why`);
       checkRefs(tag.evidence_refs, `${field}.evidence_refs`);

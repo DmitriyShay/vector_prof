@@ -1,0 +1,38 @@
+:root {
+  --vx-ink: #172b43;
+  --vx-muted: #526579;
+  --vx-paper: #f5f8fa;
+  --vx-surface: #fff;
+  --vx-line: #d7e1e9;
+  --vx-accent: #006d68;
+  --vx-accent-hover: #00544f;
+  --vx-accent-soft: #e7f5ef;
+  --vx-focus: #215a9b;
+  --vx-error: #91262d;
+  --vx-radius-small: 10px;
+  --vx-radius: 20px;
+  --vx-shadow: 0 8px 26px rgb(23 43 67 / 7%);
+  --vx-space: clamp(16px, 2.7vw, 40px);
+  --vx-control: 44px;
+  --vx-content: 86rem;
+  --vx-gutter: clamp(16px, 3.2vw, 48px);
+  --vx-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+:root {
+  --vx-space-2: 8px;
+  --vx-space-3: 12px;
+  --vx-space-4: 16px;
+  --vx-space-6: 24px;
+  --vx-space-8: 32px;
+  --vx-type-title: clamp(1.75rem, 3.2vw, 2.5rem);
+  --vx-type-section: clamp(1.3rem, 2.3vw, 1.75rem);
+  --vx-type-card: clamp(1.125rem, 1.65vw, 1.25rem);
+  --vx-type-body: clamp(1rem, 1.45vw, 1.125rem);
+  --vx-type-label: .9375rem;
+  --vx-type-caption: .8125rem;
+  --vx-weight-title: 700;
+  --vx-weight-label: 600;
+  --vx-line-heading: 1.2;
+  --vx-line-body: 1.55;
+}

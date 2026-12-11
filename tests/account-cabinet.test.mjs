@@ -154,10 +154,11 @@ test("register sends exactly one identifier: email, never both channels", async 
 /* field validation                                                    */
 /* ------------------------------------------------------------------ */
 
-test("password policy matches the documented 8–128 range", () => {
-  assert.equal(PASSWORD_MIN, 8);
+test("password policy matches the documented 10–128 range", () => {
+  assert.equal(PASSWORD_MIN, 10);
   assert.equal(PASSWORD_MAX, 128);
-  assert.match(validatePassword("short"), /8/);
+  assert.match(validatePassword("x".repeat(8)), /10/);
+  assert.match(validatePassword("x".repeat(9)), /10/);
   assert.equal(validatePassword("x".repeat(PASSWORD_MIN)), null);
   assert.equal(validatePassword("x".repeat(PASSWORD_MAX)), null);
   assert.match(validatePassword("x".repeat(PASSWORD_MAX + 1)), /128/);
@@ -179,7 +180,7 @@ test("registration_not_configured 503 becomes a readable Russian state", async (
       assert.ok(error instanceof AccountApiError);
       assert.equal(error.code, "registration_not_configured");
       assert.equal(error.status, 503);
-      assert.match(accountErrorMessage(error), /Регистрация пока недоступна/);
+      assert.equal(accountErrorMessage(error), "Не удалось создать аккаунт. Попробуй ещё раз позже.");
       return true;
     }
   );

@@ -4,12 +4,10 @@ import test from "node:test";
 
 import {
   IMPORT_LIMITS,
-  canRetry,
   checkPdfFile,
   importErrorText,
   importPath,
   parseImportBody,
-  readinessActions,
   readImportResponse,
 } from "../lib/diagnostics-import.ts";
 import {
@@ -39,11 +37,10 @@ test("FE-01: главная ведёт в выбор из трёх входов 
   for (const entry of ["Пройти анкету", "Посмотреть демо", "Загрузить PDF"]) {
     assert.ok(start.includes(entry), `нет входа: ${entry}`);
   }
-  // Для каждого входа есть объяснение, ожидаемый результат и следующие шаги.
-  assert.match(start, /<dt>Что получишь<\/dt>/);
-  assert.match(start, /<dt>Что нужно<\/dt>/);
-  assert.match(start, /Дальше: \{entry\.next\.join\(" → "\)\}/);
-  assert.match(start, /start-age-grid/);
+  // Три кратких входа, один выбор класса; возраст вычисляется из класса.
+  assert.match(start, /start-grade/);
+  assert.match(start, /onGradeChange\(Number\(event.target.value\)\)/);
+  assert.doesNotMatch(start, /start-age-grid|Что получишь|Что нужно/);
 });
 
 // ---- FE-02 --------------------------------------------------------------
@@ -51,11 +48,8 @@ test("FE-01: главная ведёт в выбор из трёх входов 
 test("FE-02: лимиты PDF показаны до выбора файла и проверяются локально", () => {
   assert.equal(IMPORT_LIMITS.maxBytes, 10 * 1024 * 1024);
   assert.equal(IMPORT_LIMITS.maxPages, 20);
-  assert.equal(IMPORT_LIMITS.maxRetries, 2);
-  const dropIndex = importer.indexOf("import-drop");
-  const limitsIndex = importer.indexOf("import-limits");
-  assert.ok(limitsIndex > 0 && limitsIndex < dropIndex, "лимиты должны идти до выбора файла");
-  assert.match(importer, /formatBytes\(IMPORT_LIMITS\.maxBytes\)/);
+  assert.match(importer, /Подойдёт оригинал отчёта/);
+  assert.match(importer, /IMPORT_LIMITS\.maxBytes/);
   assert.match(importer, /IMPORT_LIMITS\.maxPages/);
 
   assert.equal(checkPdfFile({ name: "result.pdf", size: 1024 }).ok, true);
@@ -66,32 +60,30 @@ test("FE-02: лимиты PDF показаны до выбора файла и �
   assert.equal(checkPdfFile({ name: "empty.pdf", size: 0 }).ok, false);
 });
 
-test("FE-02: интерфейс показывает имя файла, статус, замену и отмену", () => {
-  assert.match(importer, /file\.name/);
-  assert.match(importer, /Заменить/);
-  assert.match(importer, /Отменить импорт/);
-  assert.match(importer, /Повторить обработку/);
-  assert.match(importer, /readinessLabel\(current\.profileReadiness\)/);
-  assert.match(importer, /extractionLabel\(current\.extractionStatus\)/);
-  assert.match(importer, /statusLabel\(current\.status\)/);
+test("FE-02: выбор класса после загрузки, замена и удаление доступны без служебных статусов", () => {
+  assert.match(importer, /Заменить файл/);
+  assert.match(importer, /Удалить загруженные результаты/);
+  assert.match(importer, /profileReadiness === "needs_grade"/);
+  assert.match(importer, /method: "PATCH"/);
+  assert.doesNotMatch(importer, /shortId|readinessLabel|extractionLabel|statusLabel/);
 });
 
 test("FE-02: коды SA-02 дают понятные тексты, а недостаток данных ведёт к анкете", () => {
-  assert.match(importErrorText(415, "unsupported_media_type"), /только PDF/);
+  assert.match(importErrorText(415, "unsupported_media_type"), /формате PDF/);
   assert.match(importErrorText(422, "corrupted_pdf"), /повреждён/);
   assert.match(importErrorText(422, "not_bvb_document"), /«Билет в будущее»/);
-  assert.match(importErrorText(422, "scan_not_supported"), /сканирование|скани|сканов|скан/i);
+  assert.match(importErrorText(422, "scan_not_supported"), /скан/i);
   assert.match(importErrorText(413, "file_too_large"), /20 страниц/);
-  assert.match(importErrorText(429, "rate_limited"), /Подождите/);
-  for (const readiness of ["ready", "ready_limited", "needs_grade", "needs_clarification", "insufficient_data"]) {
-    assert.ok(readinessActions(readiness).length > 0, `нет действий для ${readiness}`);
-  }
-  assert.match(importer, /Пройти анкету вместо импорта/);
-  assert.match(importer, /onStartQuestionnaire/);
+  assert.match(importErrorText(429, "rate_limited"), /Попробуй чуть позже/);
+  assert.match(importErrorText(422, "insufficient_data"), /недостаточно данных/);
+  assert.match(importer, /Пройти диагностику в «Векторе»/);
 });
 
 test("FE-02: отсутствие эндпоинта импорта не выдаётся за успех", () => {
   assert.equal(readImportResponse(404, null).kind, "unavailable");
+  assert.equal(readImportResponse(404, {error:"Session not found"}).kind, "rejected");
+  assert.match(importErrorText(403), /Сессия/);
+  assert.match(importErrorText(401), /сессию/);
   assert.equal(readImportResponse(503, { error: "not_implemented" }).kind, "unavailable");
   assert.equal(readImportResponse(500, "<html>").kind, "unavailable");
   assert.equal(readImportResponse(504, null).kind, "unavailable");
@@ -111,16 +103,19 @@ test("FE-02: отсутствие эндпоинта импорта не выд�
   assert.equal(parseImportBody({ importId: "x" }), null);
   assert.equal(importPath("imp 1"), "/api/diagnostics/import/imp%201");
   assert.equal(importPath("imp-1", "retry"), "/api/diagnostics/import/imp-1/retry");
-  assert.equal(canRetry({ importId: "i", status: "failed", extractionStatus: "failed", profileReadiness: "insufficient_data" }, 0), true);
-  assert.equal(canRetry({ importId: "i", status: "failed", extractionStatus: "failed", profileReadiness: "insufficient_data" }, 2), false);
+  const error = readImportResponse(422, {error:"Диагностика PostgreSQL", details:{code:"grade_conflict"}});
+  assert.equal(error.kind, "rejected");
+  assert.doesNotMatch(error.message, /PostgreSQL/);
+  const ready = parseImportBody({ importId: "i", status: "completed", profile: { student_context: { grade: 9 } } });
+  assert.equal(ready?.grade, 9);
 });
 
 // ---- FE-05 / FE-06 ------------------------------------------------------
 
 test("FE-05: пять рекомендованных вопросов и свой ввод без выдуманных фактов", () => {
-  const questions = suggestedQuestions("Инженер-конструктор");
+  const questions = suggestedQuestions();
   assert.equal(questions.length, 5);
-  assert.ok(questions.every((item) => item.includes("Инженер-конструктор")));
+  assert.ok(questions.every((item) => item.endsWith("?")));
 
   const facts = { professionId: "prof_007", professionName: "Инженер", whatDoes: "Проектирует детали.", skills: ["черчение", "физика"] };
   assert.equal(mockAnswer(facts, "Какие навыки нужны?", 0).status, "success");
@@ -162,8 +157,9 @@ test("FE-06: контракт мастерской — валидация воп
   assert.equal(anonymous.needsAccount, true);
   assert.match(workshopError(429, undefined, { authenticated: true, retryAfterMs: 86_400_000 }).message, /или за сутки/);
   assert.equal(workshopError(502).retry, true);
-  assert.match(workshopError(503).message, /прототип/);
-  assert.match(workshopError(409, "request_id_conflict").message, /Повторить/);
+  assert.match(workshopError(503).message, /временно недоступна/);
+  assert.equal(workshopError(503).retry, true);
+  assert.match(workshopError(409, "request_id_conflict").message, /Попробуй снова/);
 
   const parsed = parseMessageResponse({
     conversation_id: "33333333-3333-4333-8333-333333333333",
@@ -178,7 +174,11 @@ test("FE-06: контракт мастерской — валидация воп
 
 test("FE-05/FE-06: история не смешивается между профессиями и не уходит в браузер", () => {
   assert.match(workshop, /useEffect\(\(\) => \{\s*\n\s*setConversationId\(null\)/);
-  assert.match(workshop, /\[professionId, allowLive\]/);
+  assert.doesNotMatch(workshop, /outcome\.status\s*===\s*503/);
+  assert.doesNotMatch(workshop, /mockAnswer|prototypeAllowed/);
+  assert.match(workshop, /\[professionId, sessionId, authenticated\]/);
+  assert.match(workshop, /fetchWorkshopQuota/);
+  assert.match(workshop, /sending\.current \|\| exhausted/);
   assert.match(workshop, /lastRequest\.current/);
   assert.match(workshop, /requestId/);
   assert.doesNotMatch(workshop, /localStorage/);
@@ -188,9 +188,8 @@ test("FE-05/FE-06: история не смешивается между про�
   assert.match(workshop, /Формируем ответ/);
   assert.match(workshop, /workshop-suggestions/);
   assert.match(workshop, /message\.sources/);
-  assert.match(workshop, /Прототип на mock-данных/);
   assert.match(page, /<WorkshopChat/);
-  assert.match(page, /allowLive=\{true\}/);
+  assert.ok(page.indexOf("<WorkshopChat") > page.indexOf('className="vector-profession-category-grid"'));
 });
 
 // ---- FE-03 / FE-04 ------------------------------------------------------
@@ -243,8 +242,8 @@ test("FE-01: возрастные тиры 1–5 / 6–8 / 9–11 согласо
   assert.match(bandExplanation(10), /9–11/);
 
   // В интерфейсе новые группы и общее пояснение вместо литералов.
-  assert.match(start, /1–5 классы/);
-  assert.match(start, /6–8 классы/);
+  assert.match(page, /1–5 классы/);
+  assert.match(page, /6–8 классы/);
   assert.match(page, /bandExplanation\(grade\)/);
   assert.doesNotMatch(page, /Для 1–4 классов показываем/);
   assert.match(page, /showsProfessions\(grade\) && <WorkshopChat/);
@@ -264,10 +263,10 @@ test("FE-05/06: анонимный доступ и лимиты примероч
   // В клиенте нет сообщения «только для авторизованных».
   assert.doesNotMatch(workshop, /только для авторизованн/i);
   assert.doesNotMatch(workshop, /Мастерская работает для подтверждённого аккаунта/);
-  assert.match(workshop, /Вход не обязателен/);
-  // Название и описание помощника — как в исходной версии main.
-  assert.match(workshop, /МАСТЕРСКАЯ · ВОПРОСЫ О ПРОФЕССИИ/);
-  assert.match(workshop, /Спросить о профессии «\{professionName/);
+  assert.match(workshop, /questionAllowance\(false\)\.label/);
+  // Примерочная сохраняет контекст профессии при обновлении интерфейса.
+  assert.match(workshop, /Мастерская профессий/);
+  assert.match(workshop, /Спроси о профессии «\{professionName/);
   assert.doesNotMatch(workshop, /Sofi/);
   assert.match(page, /authenticated=\{signedIn\}/);
 });
@@ -287,7 +286,7 @@ test("FE-06: внешние источники помечаются как не�
   assert.equal(workshopSource({ id: "x", title: "x", url: "https://user:pass@example.edu", accessed_at: "2026-11-29", verified: false }).url, undefined);
   // Каталожный источник остаётся без ссылки и без пометки «не проверено».
   assert.equal(workshopSource({ id: "prof_007", title: "Каталог Вектора: Инженер" }).url, undefined);
-  assert.match(workshop, /Внешний источник, не проверено/);
+  assert.match(workshop, /Внешний источник · непроверен/);
 });
 
 // ---- FE-12: самостоятельные пробы ---------------------------------------
@@ -339,11 +338,13 @@ test("FE-12: самостоятельные пробы нормализуютс�
 
 // ---- FE-08 / FE-10 -------------------------------------------------------
 
-test("FE-08: внутренние экраны возвращают на главную и подписаны этапами", () => {
+test("FE-08: внутренние экраны подписаны и связаны между собой", () => {
   assert.match(page, /← На главную/);
-  assert.match(page, /Этап 3 из 5 · Профиль профессии/);
-  assert.match(page, /Этап 4 из 5 · Возможности по профессии/);
-  assert.match(page, /Этап 5 из 5 · Мой профессиональный маршрут/);
+  assert.match(page, /Исследование профессии/);
+  assert.match(page, /Возможности по профессии/);
+  assert.match(page, /Мой профессиональный маршрут/);
+  assert.match(page, /К профессии/);
+  assert.match(page, /Все гипотезы/);
   // Контекст (режим/класс/ученик) переживает перезагрузку, маршрут — в localStorage.
   assert.match(page, /sessionStorage\.setItem\("vector-active-context"/);
   assert.match(page, /sessionStorage\.getItem\("vector-active-context"/);
@@ -388,10 +389,23 @@ test("FE-09: картинки идут через next/image, оптимизат
     assert.equal(/<img\s/.test(source), false, `остался <img> в ${file}`);
   }
 
-  // Динамические ассеты получают натуральные размеры, иначе нет srcset и есть CLS.
+  // Иллюстрации получают натуральные размеры, а фотографии профессий используют контейнер.
   assert.match(page, /import \{imageSize\} from "@\/lib\/image-sizes"/);
   const sizes = readFileSync(new URL("../lib/image-sizes.ts", import.meta.url), "utf8");
-  assert.match(sizes, /"\/assets\/professions\//);
-  // Hero грузится первым: priority + fill.
-  assert.match(page, /<Image src="\/assets\/hero-approved-characters\.png" alt="Школьники на фоне города" fill priority/);
+  assert.match(sizes, /"\/assets\/vector-stories\/try-a-profession\.webp": \{ width: 960, height: 640 \}/);
+  assert.match(page, /<Image[^>]*src=\{artwork\}[^>]*fill sizes=/);
+  // Чистый исходник hero загружается первым; натуральные размеры сохраняют пропорции.
+  assert.match(page, /<Image src="\/assets\/hero-clean\.png"[^>]*width=\{1344\} height=\{876\}[^>]*priority/);
+});
+
+
+test("Профпробы сохраняются в маршруте, а не только в состоянии компонента", () => {
+  const opportunities = readFileSync(new URL("../app/OpportunityBrowser.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(page, /setPlannedTrials/);
+  assert.match(page, /saved=\{routeSaved\} onSave=\{routeSessionId\?toggleRouteSaved:undefined\}/);
+  assert.match(opportunities, /const id = String\(trial\.id\);\s*const selected = saved\.includes\(id\)/);
+  assert.match(opportunities, /onClick=\{\(\) => onSave\?\.\(id\)\}/);
+  assert.match(page, /toggleRouteSaved\(String\(selectedTrial\.id\)\)/);
+  assert.match(page, /routeSaved\.includes\(String\(selectedTrial\.id\)\)/);
+  assert.match(page, /function toggleRouteSaved\(id:string\)[^\n]*writeLocalRoute[^\n]*rememberRoute\(\)/);
 });

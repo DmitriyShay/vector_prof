@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { generationCapacity, approximateQueueWait } from "@/lib/generation-capacity";
 
 import { abuseGuard } from "@/lib/abuse-guard";
 import { isMissingSchemaError, query } from "@/lib/db";
@@ -67,11 +68,27 @@ export async function GET(request: NextRequest, context: RouteContext) {
     }
     const access = publicJobAccess(job.status, recommendationId);
     if (access === "pending") {
+      // Агрегированная позиция собственной задачи без выдачи других сессий.
+      let queuePosition: number | null = null;
+      let activeJobs = 0;
+      if (job.status === "pending") {
+        const ahead = await query(`SELECT
+          count(*) FILTER (WHERE status = 'pending' AND (created_at, id) <= ($1::timestamptz, $2::uuid))::int AS position,
+          count(*) FILTER (WHERE status = 'running' AND locked_until >= now())::int AS active_jobs
+          FROM generation_jobs
+          WHERE status IN ('pending', 'running')`, [row.created_at, job.id]);
+        queuePosition = Math.max(1, Number(ahead.rows[0]?.position ?? 1));
+        activeJobs = Number(ahead.rows[0]?.active_jobs ?? 0);
+      }
+      const capacity = generationCapacity();
       return NextResponse.json({
         requestId: job.clientRequestId,
         jobStatus: job.status,
         status: "in_progress",
-        retryAfterMs: 2000,
+        retryAfterMs: job.status === "pending" ? 5000 : 2000,
+        queuePosition,
+        estimatedWaitSeconds: queuePosition === null ? 0 : approximateQueueWait(queuePosition, capacity.concurrency, capacity.estimateSeconds, activeJobs),
+        estimateIsApproximate: true,
         stageTimings: job.stageTimings,
       }, { status: 202 });
     }

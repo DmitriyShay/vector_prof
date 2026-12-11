@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { getFromCache, setCache, setCacheClock, shouldCachePipelineResult } from "../lib/ai/cache.ts";
 import { generationBudgetApplies, isTransportFailure } from "../lib/generation-jobs.ts";
+import { generationCapacity } from "../lib/generation-capacity.ts";
 import { sessionProofEnforced } from "../lib/session-proof.ts";
 
 function source(relativePath: string): string {
@@ -62,12 +63,15 @@ test("generate and track use database budgets without stacking the in-process gu
   const generate = source("../app/api/recommendations/generate/route.ts");
   const track = source("../app/api/track/select/route.ts");
   const diagnostic = source("../app/api/diagnostic/submit/route.ts");
-  assert.match(generate, /consumeLimit\(query, "generate:global", 60, 120\)/);
+  assert.match(generate, /consumeLimit\(query, "generate:global", 60, generationCapacity\(\)\.globalPerMinute\)/);
+  assert.equal(generationCapacity({}).globalPerMinute, 120);
   assert.match(generate, /consumeLimit\(query, "generate:session:"/);
   assert.match(generate, /pipeline: limitedPipeline/);
   assert.doesNotMatch(generate, /abuseGuard/);
   assert.match(track, /consumeLimit\(query, "sessions:global", 60, 120\)/);
   assert.match(track, /sessionProofEnforced\(\)/);
+  assert.match(track, /Session ownership is not configured/);
+  assert.match(generate, /requireExistingSession\(request\)/);
   assert.doesNotMatch(track, /abuseGuard/);
   assert.match(diagnostic, /requireExistingSession\(request\)/);
   assert.match(diagnostic, /Session not found\. Select a track first\./);

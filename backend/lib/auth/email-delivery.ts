@@ -1,10 +1,16 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import tls from "node:tls";
 
-export type EmailPurpose = "verify" | "reset" | "login";
+export type EmailPurpose = "verify" | "reset" | "login" | "report";
+
+export type EmailAttachment = {
+  filename: string;
+  contentType: string;
+  bytes: Uint8Array;
+};
 
 export type EmailMessage = {
   to: string;
@@ -12,6 +18,7 @@ export type EmailMessage = {
   code: string;
   subject?: string;
   text?: string;
+  attachment?: EmailAttachment;
 };
 
 export type EmailPlan =
@@ -66,9 +73,20 @@ export function emailTransportPlan(env: NodeJS.ProcessEnv): EmailPlan {
   return { transport: "unconfigured", reason: "email transport is not configured" };
 }
 
+function isLoopbackSmtp(host: string) {
+  return host === "127.0.0.1" || host === "::1" || host === "localhost";
+}
+function assertSmtpSecurity(plan: Extract<EmailPlan, { transport: "smtp" }>) {
+  if (!plan.secure && !isLoopbackSmtp(plan.host)) throw new DeliveryError(false, "tls");
+}
+function assertEnvelopeAddress(address: string) {
+  if (!/^[^\s<>\r\n@]+@[^\s<>\r\n@]+$/.test(address)) throw new DeliveryError(false, "protocol");
+}
 export function productionDeliveryReady(env: NodeJS.ProcessEnv) {
   const plan = emailTransportPlan(env);
-  return plan.transport === "http" || plan.transport === "smtp";
+  if (plan.transport === "http") return true;
+  if (plan.transport === "smtp") return Boolean(plan.user && plan.password && plan.secure);
+  return false;
 }
 
 async function wait(ms: number) {
@@ -120,6 +138,48 @@ function sendFile(plan: Extract<EmailPlan, { transport: "file" }>, message: Emai
   writeFileSync(path.join(plan.directory, fileName(message)), message.code, { mode: 0o600 });
 }
 
+function safeAttachmentName(filename: string) {
+  return filename === "vector-route.pdf" ? filename : "vector-route.pdf";
+}
+
+function wrapBase64(bytes: Uint8Array) {
+  const raw = Buffer.from(bytes).toString("base64");
+  return raw.replace(/.{1,76}/g, (line) => `${line}\r\n`).trimEnd();
+}
+
+export function reportDataPayload(message: EmailMessage) {
+  const attachment = message.attachment;
+  if (!attachment) return null;
+  const boundary = `vector_${createHash("sha256").update(attachment.bytes).digest("hex").slice(0, 16)}`;
+  const text = (message.text ?? "").replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..");
+  const filename = safeAttachmentName(attachment.filename);
+  return [
+    `MIME-Version: 1.0`,
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    ``,
+    `--${boundary}`,
+    `Content-Type: text/plain; charset=utf-8`,
+    `Content-Transfer-Encoding: 8bit`,
+    ``,
+    text,
+    `--${boundary}`,
+    `Content-Type: application/pdf`,
+    `Content-Disposition: attachment; filename="${filename}"`,
+    `Content-Transfer-Encoding: base64`,
+    ``,
+    wrapBase64(attachment.bytes),
+    `--${boundary}--`,
+  ].join("\r\n");
+}
+
+function sendReportFile(plan: Extract<EmailPlan, { transport: "file" }>, message: EmailMessage) {
+  if (!message.attachment) throw new DeliveryError(false, "protocol");
+  mkdirSync(plan.directory, { recursive: true });
+  const stamp = `${Date.now()}-${randomBytes(4).toString("hex")}`;
+  const name = fileName(message).replace(/\.txt$/, `-${stamp}.pdf`);
+  writeFileSync(path.join(plan.directory, name), message.attachment.bytes, { mode: 0o600 });
+}
+
 type SmtpSocket = {
   write: (chunk: string) => void;
   read: () => Promise<string>;
@@ -144,10 +204,12 @@ async function readSmtp(socket: net.Socket | tls.TLSSocket) {
   return await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup();
+      socket.destroy();
       reject(new DeliveryError(true, "connection"));
     }, 20_000);
     const onData = (chunk: Buffer) => {
       buffer += chunk.toString("utf8");
+      if (buffer.length > 65536) { cleanup(); socket.destroy(); reject(new DeliveryError(false, "protocol")); return; }
       if (!smtpReplyComplete(buffer)) return;
       cleanup();
       resolve(buffer);
@@ -156,13 +218,17 @@ async function readSmtp(socket: net.Socket | tls.TLSSocket) {
       cleanup();
       reject(error instanceof DeliveryError ? error : new DeliveryError(true, networkCategory(error)));
     };
+    const onClose = () => { cleanup(); reject(new DeliveryError(true, "connection")); };
     const cleanup = () => {
       clearTimeout(timer);
       socket.off("data", onData);
       socket.off("error", onError);
+      socket.off("close", onClose);
     };
     socket.on("data", onData);
     socket.on("error", onError);
+    socket.once("close", onClose);
+    if(socket.destroyed) onClose();
   });
 }
 
@@ -179,7 +245,8 @@ function headerValue(value: string) {
   return `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
 }
 
-export async function smtpExchange(socket: SmtpSocket, plan: Extract<EmailPlan, { transport: "smtp" }>, message: EmailMessage) {
+async function smtpHandshake(socket: SmtpSocket, plan: Extract<EmailPlan, { transport: "smtp" }>) {
+  assertSmtpSecurity(plan);
   const expect = async (ok: (line: string) => boolean, stage: "auth" | "rcpt" | "other" = "other") => {
     const line = await socket.read();
     if (!ok(line)) throw new DeliveryError(line.startsWith("4"), replyCategory(line, stage));
@@ -193,9 +260,23 @@ export async function smtpExchange(socket: SmtpSocket, plan: Extract<EmailPlan, 
     const token = Buffer.from(`\u0000${plan.user}\u0000${plan.password}`).toString("base64");
     socket.write(`AUTH PLAIN ${token}\r\n`);
     await expect((line) => line.startsWith("235"), "auth");
-  } else if (plan.host !== "127.0.0.1") {
+  } else if (!isLoopbackSmtp(plan.host)) {
     throw new DeliveryError(false, "auth");
   }
+  return expect;
+}
+
+// Probe exercises greeting, EHLO and TLS-protected AUTH only. No envelope or message.
+export async function smtpProbeExchange(socket:SmtpSocket, plan:Extract<EmailPlan,{transport:"smtp"}>) {
+  await smtpHandshake(socket,plan);
+  socket.write("QUIT\r\n");
+  return {authenticated:Boolean(plan.user && plan.password)};
+}
+
+export async function smtpExchange(socket: SmtpSocket, plan: Extract<EmailPlan, { transport: "smtp" }>, message: EmailMessage) {
+  assertEnvelopeAddress(plan.from);
+  assertEnvelopeAddress(message.to);
+  const expect=await smtpHandshake(socket,plan);
   socket.write(`MAIL FROM:<${plan.from}>\r\n`);
   await expect((line) => line.startsWith("250"));
   socket.write(`RCPT TO:<${message.to}>\r\n`);
@@ -205,10 +286,13 @@ export async function smtpExchange(socket: SmtpSocket, plan: Extract<EmailPlan, 
   const subject = message.subject ?? (
     message.purpose === "reset" ? "Код для нового пароля"
       : message.purpose === "login" ? "Код для входа"
-        : "Код подтверждения"
+        : message.purpose === "report" ? "Вектор — индивидуальный маршрут"
+          : "Код подтверждения"
   );
+  const reportBody = reportDataPayload(message);
   const text = (message.text ?? message.code).replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..");
-  socket.write(`Subject: ${headerValue(subject)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${text}\r\n.\r\n`);
+  const payload = reportBody ?? `Content-Type: text/plain; charset=utf-8\r\n\r\n${text}`;
+  socket.write(`Subject: ${headerValue(subject)}\r\n${payload}\r\n.\r\n`);
   await expect((line) => line.startsWith("250"));
   socket.write("QUIT\r\n");
 }
@@ -223,27 +307,44 @@ export async function deliverSmtpOnce(plan: Extract<EmailPlan, { transport: "smt
 }
 
 async function openSmtp(plan: Extract<EmailPlan, { transport: "smtp" }>): Promise<SmtpSocket> {
+  assertSmtpSecurity(plan);
   const socket = plan.secure
     ? tls.connect({ host: plan.host, port: plan.port, servername: plan.host })
     : net.connect({ host: plan.host, port: plan.port });
+  // Retain a socket error listener between protocol reads; failures are still
+  // propagated by the current read or write, and never crash the process.
+  let connectionFailure: DeliveryError | null = null;
+  socket.on("error", (error:Error) => { connectionFailure = new DeliveryError(true,networkCategory(error)); });
   await new Promise<void>((resolve, reject) => {
     const ready = plan.secure ? "secureConnect" : "connect";
-    const onReady = () => {
-      socket.off("error", onError);
-      resolve();
-    };
-    const onError = (error: Error) => {
-      socket.off(ready, onReady);
-      reject(error instanceof DeliveryError ? error : new DeliveryError(true, networkCategory(error)));
-    };
+    const cleanup=()=>{clearTimeout(timer);socket.off(ready,onReady);socket.off("error",onError);socket.off("close",onClose);};
+    const onReady = () => { cleanup(); resolve(); };
+    const onError = (error: Error) => { cleanup(); socket.destroy(); reject(error instanceof DeliveryError ? error : new DeliveryError(true, networkCategory(error))); };
+    const onClose=()=>{cleanup();reject(new DeliveryError(true,"connection"));};
+    const timer=setTimeout(()=>{cleanup();socket.destroy();reject(new DeliveryError(true,"connection"));},8000);
     socket.once(ready, onReady);
     socket.once("error", onError);
+    socket.once("close",onClose);
   });
   return {
-    write: (chunk) => socket.write(chunk),
-    read: () => readSmtp(socket),
-    close: () => socket.end(),
+    write: (chunk) => { if(connectionFailure||socket.destroyed)throw connectionFailure??new DeliveryError(true,"connection"); socket.write(chunk); },
+    read: () => connectionFailure ? Promise.reject(connectionFailure) : readSmtp(socket),
+    close: () => socket.destroy(),
   };
+}
+
+export async function deliverReportEmail(env: NodeJS.ProcessEnv, message: EmailMessage) {
+  if (!message.attachment || message.purpose !== "report") throw new DeliveryError(false, "protocol");
+  const plan = emailTransportPlan(env);
+  if (plan.transport === "file") {
+    sendReportFile(plan, message);
+    return;
+  }
+  if (plan.transport === "smtp") {
+    await deliverSmtpOnce(plan, message);
+    return;
+  }
+  throw new DeliveryError(false, "unconfigured");
 }
 
 export function createEmailDelivery(env: NodeJS.ProcessEnv, fetchImpl: FetchLike = fetch) {
@@ -251,6 +352,7 @@ export function createEmailDelivery(env: NodeJS.ProcessEnv, fetchImpl: FetchLike
   return {
     plan,
     async send(message: EmailMessage) {
+      if (message.attachment) throw new DeliveryError(false, "protocol");
       if (plan.transport === "unconfigured") throw new DeliveryError(false);
       await sendWithRetry(async () => {
         if (plan.transport === "http") await sendHttp(plan, message, fetchImpl);
@@ -267,3 +369,31 @@ export function createEmailDelivery(env: NodeJS.ProcessEnv, fetchImpl: FetchLike
     },
   };
 }
+
+export type SmtpProbeResult={status:"not_run"|"pending"|"ok"|"failed"|"not_configured"|"unsupported_transport"; checkedAt?:string; durationMs?:number; transport?:EmailPlan["transport"]; secure?:boolean; port?:number; credentialsConfigured?:boolean; senderMatchesExpected?:boolean; authenticated?:boolean; code?:DeliveryCategory};
+type SmtpPlan=Extract<EmailPlan,{transport:"smtp"}>;
+export async function checkSmtpConnectivity(env:NodeJS.ProcessEnv, connect:(plan:SmtpPlan)=>Promise<SmtpSocket>=openSmtp):Promise<SmtpProbeResult>{
+  const start=Date.now();const plan=emailTransportPlan(env);
+  const base={transport:plan.transport,checkedAt:new Date(start).toISOString()};
+  if(plan.transport==="unconfigured")return {...base,status:"not_configured"};
+  if(plan.transport!=="smtp")return {...base,status:"unsupported_transport"};
+  const safe={...base,secure:plan.secure,port:plan.port,credentialsConfigured:Boolean(plan.user&&plan.password),senderMatchesExpected:plan.from.toLowerCase()==="vector_codes@mail.ru"};
+  let socket:SmtpSocket|undefined;
+  try{
+    // Never use credentials over a plaintext external connection.
+    assertSmtpSecurity(plan);
+    if(!plan.secure)throw new DeliveryError(false,"tls");
+    if(!plan.user||!plan.password)throw new DeliveryError(false,"auth");
+    socket=await connect(plan);
+    const result=await smtpProbeExchange(socket,plan);
+    return {...safe,status:"ok",authenticated:result.authenticated,durationMs:Date.now()-start};
+  }catch(error){return {...safe,status:"failed",code:error instanceof DeliveryError?error.category:networkCategory(error),durationMs:Date.now()-start};}
+  finally{socket?.close();}
+}
+const smtpProbeState=globalThis as typeof globalThis & {vectorSmtpProbe?:SmtpProbeResult};
+export function startSmtpProbeOnce(env:NodeJS.ProcessEnv=process.env){
+  if(env.NODE_ENV!=="production"||!env.RAILWAY_ENVIRONMENT_ID||smtpProbeState.vectorSmtpProbe)return;
+  smtpProbeState.vectorSmtpProbe={status:"pending"};
+  void checkSmtpConnectivity(env).then(result=>{smtpProbeState.vectorSmtpProbe=result;}).catch(()=>{smtpProbeState.vectorSmtpProbe={status:"failed",code:"connection"};});
+}
+export function smtpProbeStatus():SmtpProbeResult{return smtpProbeState.vectorSmtpProbe??{status:"not_run"};}
